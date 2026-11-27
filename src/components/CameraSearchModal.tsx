@@ -8,9 +8,10 @@ import {
 import {
   canvasFrameToDataUrl,
   downscaleDataUrlForAi,
+  fetchAiJsonWithRetry,
   fileToOptimizedDataUrl,
-  safeReadJsonResponse,
 } from '../utils/imageHelper';
+import { runBrowserVisualSearch } from '../utils/browserVisionAi';
 
 interface CameraSearchModalProps {
   open: boolean;
@@ -111,20 +112,28 @@ export function CameraSearchModal({
           price: p.price,
         }));
 
-      const aiImage = await downscaleDataUrlForAi(dataUrl, 640, 0.72);
-      const res = await fetch('/api/ai/visual-search', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
+      const aiImage = await downscaleDataUrlForAi(dataUrl, 448, 0.68);
+      const parsed = await fetchAiJsonWithRetry<AiVisualSearchResult & { error?: string }>(
+        '/api/ai/visual-search',
+        {
           imageBase64: aiImage,
           catalog,
-        }),
-      });
-      const parsed = await safeReadJsonResponse<AiVisualSearchResult & { error?: string }>(res);
-      if (!parsed.ok || !parsed.data) {
-        throw new Error(parsed.data?.error || parsed.errorText || 'Visual search request failed.');
+        },
+        1,
+      );
+      if (parsed.ok && parsed.data) {
+        setResult(parsed.data);
+        return;
       }
-      setResult(parsed.data);
+
+      const serverReason =
+        parsed.data?.error || parsed.errorText || `Server AI unavailable (HTTP ${parsed.status})`;
+      const localResult = await runBrowserVisualSearch({
+        imageBase64: aiImage,
+        catalog,
+        switchedFromReason: serverReason,
+      });
+      setResult(localResult);
     } catch (err) {
       setError(
         err instanceof Error
@@ -247,7 +256,7 @@ export function CameraSearchModal({
             <input
               ref={fileInputRef}
               type="file"
-              accept="image/jpeg,image/png,image/webp"
+              accept="image/*"
               onChange={(e) => void handleFileChange(e)}
               className="hidden"
             />
@@ -360,6 +369,14 @@ export function CameraSearchModal({
                           </span>
                         ))}
                       </div>
+                    )}
+
+                    {result.aiSource?.label && (
+                      <p className="text-[11px] font-medium text-[#1F5E3B]">
+                        {language === 'en'
+                          ? `AI Source: ${result.aiSource.label}`
+                          : `የተጠቀመው AI: ${result.aiSource.label}`}
+                      </p>
                     )}
                   </div>
                 )}

@@ -289,6 +289,12 @@ export type StockMovement = {
   createdAt: string;
 };
 
+export type AiSourceInfo = {
+  id: string;
+  label: string;
+  switchedFrom?: string[];
+};
+
 export type AiGarmentAnalysis = {
   name: string;
   nameAm: string;
@@ -307,6 +313,7 @@ export type AiGarmentAnalysis = {
   styleTags: string[];
   customizable: boolean;
   description: string;
+  aiSource?: AiSourceInfo;
 };
 
 export type AiVisualSearchResult = {
@@ -322,6 +329,7 @@ export type AiVisualSearchResult = {
     reason: string;
     reasonAm: string;
   }>;
+  aiSource?: AiSourceInfo;
 };
 
 export const HERO_IMAGE = heroEditorialImg;

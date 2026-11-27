@@ -4,16 +4,14 @@ import crypto from 'crypto';
 import fs from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { GoogleGenAI, Type } from '@google/genai';
 import JSZip from 'jszip';
+import { getConfiguredAiSources, runAutoSwitchingAi } from './serverAiRouter.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
-const AI_MODEL = 'gemini-4-hydrogen';
-const AI_FALLBACK_MODEL = 'gemini-3.1-flash-lite';
 
 const ALLOWED_IMAGE_MIME = new Set([
   'image/jpeg',
@@ -23,17 +21,6 @@ const ALLOWED_IMAGE_MIME = new Set([
 ]);
 
 const MAX_BASE64_LENGTH = 9_500_000; // ~7MB binary image cap
-
-function getGeminiClient(): GoogleGenAI | null {
-  const apiKey = process.env.GEMINI_API_KEY?.trim();
-  if (!apiKey) return null;
-  return new GoogleGenAI({
-    apiKey,
-    httpOptions: {
-      headers: { 'User-Agent': 'aistudio-build' },
-    },
-  });
-}
 
 function getUsableMapsApiKey(): string {
   const candidates = [
@@ -106,39 +93,6 @@ function normalizeColors(colors: unknown): Array<{ name: string; nameAm: string;
       hex: validHex,
     };
   });
-}
-
-function isQuotaError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status = (err as { status?: number })?.status;
-  return (
-    status === 429 ||
-    msg.includes('429') ||
-    msg.includes('RESOURCE_EXHAUSTED') ||
-    msg.includes('OVER_QUERY_LIMIT') ||
-    msg.toLowerCase().includes('quota')
-  );
-}
-
-function isTransientUnavailableError(err: unknown): boolean {
-  const msg = err instanceof Error ? err.message : String(err);
-  const status = (err as { status?: number })?.status;
-  return status === 503 || msg.includes('503') || msg.includes('UNAVAILABLE') || msg.toLowerCase().includes('high demand');
-}
-
-async function generateContentWithFallback(
-  ai: GoogleGenAI,
-  params: Omit<Parameters<GoogleGenAI['models']['generateContent']>[0], 'model'>,
-) {
-  try {
-    return await ai.models.generateContent({ model: AI_MODEL, ...params });
-  } catch (err) {
-    if (isTransientUnavailableError(err)) {
-      await new Promise((r) => setTimeout(r, 800));
-      return await ai.models.generateContent({ model: AI_FALLBACK_MODEL, ...params });
-    }
-    throw err;
-  }
 }
 
 async function startServer() {
@@ -411,9 +365,11 @@ async function startServer() {
   app.use(express.json({ limit: '25mb' }));
 
   app.get('/api/health', (_req, res) => {
+    const aiSources = getConfiguredAiSources();
     res.json({
       ok: true,
-      aiConfigured: Boolean(process.env.GEMINI_API_KEY?.trim()),
+      aiConfigured: aiSources.length > 0,
+      aiSources,
       mapsConfigured: Boolean(getUsableMapsApiKey()),
     });
   });
@@ -1119,6 +1075,7 @@ async function startServer() {
         '.gmp_cache',
         '.vite',
         '.aistudio',
+        '.cache',
       ]);
       const EXCLUDED_FILES = new Set([
         '.env',
@@ -1126,6 +1083,7 @@ async function startServer() {
         '.env.production',
         '.DS_Store',
         'server.js',
+        'bun.lock',
         '.belika_store_data.json',
       ]);
 
@@ -1133,7 +1091,12 @@ async function startServer() {
         const entries = fs.readdirSync(currentDir, { withFileTypes: true });
         for (const entry of entries) {
           if (entry.isDirectory()) {
-            if (EXCLUDED_DIRS.has(entry.name)) continue;
+            if (
+              EXCLUDED_DIRS.has(entry.name) ||
+              (relPrefix === 'public/assets' && entry.name === 'aistudio')
+            ) {
+              continue;
+            }
             const nextRel = relPrefix ? `${relPrefix}/${entry.name}` : entry.name;
             addDirectoryToZip(path.join(currentDir, entry.name), nextRel);
           } else if (entry.isFile()) {
@@ -1293,14 +1256,6 @@ async function startServer() {
   });
 
   app.post('/api/ai/analyze-garment', async (req, res) => {
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured. Add it in AI Studio Secrets to enable AI garment recognition.',
-      });
-      return;
-    }
-
     const rawImages: unknown[] = Array.isArray(req.body?.images) && req.body.images.length > 0
       ? req.body.images.slice(0, 8)
       : req.body?.imageBase64
@@ -1331,22 +1286,7 @@ async function startServer() {
       ? `Prefer matching one of these store categories if appropriate: ${existingCategories.join(', ')}.`
       : 'Use standard fashion categories such as Dresses & Kemis, Tops & Polos, Jackets & Outerwear, Trousers & Denim, Footwear, or Accessories & Sets.';
 
-    try {
-      const imageParts = parsedImages.map((img) => ({
-        inlineData: {
-          data: img.data,
-          mimeType: img.mimeType,
-        },
-      }));
-
-      const response = await generateContentWithFallback(ai, {
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              ...imageParts,
-              {
-                text: `You are a fashion merchandiser and textile analyst for Belika Shop, a modern Ethiopian boutique in Addis Ababa.
+    const prompt = `You are a fashion merchandiser and textile analyst for Belika Shop, a modern Ethiopian boutique in Addis Ababa.
 You are analyzing ${parsedImages.length} photo(s) representing one product (often multiple color variants of the same garment).
 Extract accurate catalog metadata:
 ${categoryHint}
@@ -1355,112 +1295,30 @@ ${note ? `Merchant note: ${note}` : ''}
 2. Identify the exact product name in clear English and natural Amharic, including the brand if detected (for example, brand "Jeep" -> name "Jeep Short-Sleeve Pocket Utility Shirt").
 3. Identify the exact material / fabric type (for example "100% Cotton Twill", "Pique Cotton Knit", "Washed Denim", "Linen Blend").
 4. Select the department ("Men", "Women", or "Kids"), the best matching store "category", and the collection/style line in "subcategory" (for example "Utility Shirts", "Streetwear", "Everyday Polos", "Evening Kemis").
-5. Inspect EVERY uploaded photo from 1 to ${parsedImages.length} and list EVERY distinct garment color across all photos with CSS hex codes (#RRGGBB), English names, and Amharic names in "colors", plus "perImageColors" of length ${parsedImages.length} in exact photo order.`,
-              },
-            ],
-          },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              name: { type: Type.STRING },
-              nameAm: { type: Type.STRING },
-              brand: { type: Type.STRING },
-              department: { type: Type.STRING, enum: ['Men', 'Women', 'Kids'] },
-              category: { type: Type.STRING },
-              subcategory: { type: Type.STRING },
-              colors: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    nameAm: { type: Type.STRING },
-                    hex: { type: Type.STRING },
-                  },
-                  required: ['name', 'nameAm', 'hex'],
-                },
-              },
-              perImageColors: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              pattern: { type: Type.STRING },
-              fabric: { type: Type.STRING },
-              suggestedPriceEtb: { type: Type.INTEGER },
-              recommendedSizes: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              sizeGuidance: { type: Type.STRING },
-              sizeGuidanceAm: { type: Type.STRING },
-              styleTags: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              customizable: { type: Type.BOOLEAN },
-              description: { type: Type.STRING },
-            },
-            required: [
-              'name',
-              'nameAm',
-              'brand',
-              'department',
-              'category',
-              'subcategory',
-              'colors',
-              'perImageColors',
-              'pattern',
-              'fabric',
-              'suggestedPriceEtb',
-              'recommendedSizes',
-              'sizeGuidance',
-              'sizeGuidanceAm',
-              'styleTags',
-              'customizable',
-              'description',
-            ],
-          },
-        },
-      });
+5. Inspect EVERY uploaded photo from 1 to ${parsedImages.length} and list EVERY distinct garment color across all photos with CSS hex codes (#RRGGBB), English names, and Amharic names in "colors", plus "perImageColors" of length ${parsedImages.length} in exact photo order.`;
 
-      const text = response.text;
-      if (!text) {
-        res.status(502).json({ error: 'AI returned an empty analysis response.' });
-        return;
-      }
+    const result = await runAutoSwitchingAi({
+      mode: 'garment',
+      images: parsedImages,
+      prompt,
+    });
 
-      const data = JSON.parse(text);
-      data.colors = normalizeColors(data.colors);
-      res.json(data);
-    } catch (error) {
-      if (isQuotaError(error)) {
-        res.status(429).json({ error: 'Gemini AI rate limit reached. Please retry shortly.' });
-        return;
-      }
-      if (isTransientUnavailableError(error)) {
-        res.status(503).json({
-          error: 'Gemini AI is temporarily experiencing high demand. Wait a few seconds and tap AI Recognize again.',
-        });
-        return;
-      }
-      res.status(502).json({
-        error: error instanceof Error ? error.message : 'Failed to analyze garment image.',
-      });
-    }
-  });
-
-  app.post('/api/ai/visual-search', async (req, res) => {
-    const ai = getGeminiClient();
-    if (!ai) {
-      res.status(503).json({
-        error: 'GEMINI_API_KEY is not configured. Visual search requires a Gemini API key.',
+    if (!result.ok) {
+      res.status(result.status).json({
+        error: result.error,
+        tried: result.tried,
+        fallbackAllowed: true,
       });
       return;
     }
 
+    const data = { ...result.data };
+    data.colors = normalizeColors(data.colors);
+    data.aiSource = result.aiSource;
+    res.json(data);
+  });
+
+  app.post('/api/ai/visual-search', async (req, res) => {
     const parsedImage = parseImagePayload(req.body?.imageBase64, req.body?.mimeType);
     if (!parsedImage.ok) {
       res.status(400).json({ error: parsedImage.error });
@@ -1480,105 +1338,32 @@ ${note ? `Merchant note: ${note}` : ''}
       price: Number(item.price ?? 0),
     }));
 
-    try {
-      const response = await generateContentWithFallback(ai, {
-        contents: [
-          {
-            role: 'user',
-            parts: [
-              {
-                inlineData: {
-                  data: parsedImage.data,
-                  mimeType: parsedImage.mimeType,
-                },
-              },
-              {
-                text: `You are Belika Shop's visual search engine.
+    const prompt = `You are Belika Shop's visual search engine.
 1. Inspect the uploaded fashion photo: identify the garment/shoe/accessory, its likely department (Men, Women, Kids, or All), category, visible colors (with CSS #RRGGBB hex codes + English & Amharic names), and style keywords.
 2. Rank the best matching products from this Belika catalog JSON based on garment type, silhouette, color palette, department, and style similarity. Return only real IDs from the catalog.
 
 Catalog:
-${JSON.stringify(catalog)}`,
-              },
-            ],
-          },
-        ],
-        config: {
-          responseMimeType: 'application/json',
-          responseSchema: {
-            type: Type.OBJECT,
-            properties: {
-              detectedItem: { type: Type.STRING },
-              detectedItemAm: { type: Type.STRING },
-              department: { type: Type.STRING, enum: ['All', 'Men', 'Women', 'Kids'] },
-              category: { type: Type.STRING },
-              colors: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    name: { type: Type.STRING },
-                    nameAm: { type: Type.STRING },
-                    hex: { type: Type.STRING },
-                  },
-                  required: ['name', 'nameAm', 'hex'],
-                },
-              },
-              styleKeywords: {
-                type: Type.ARRAY,
-                items: { type: Type.STRING },
-              },
-              matches: {
-                type: Type.ARRAY,
-                items: {
-                  type: Type.OBJECT,
-                  properties: {
-                    id: { type: Type.STRING },
-                    score: { type: Type.INTEGER },
-                    reason: { type: Type.STRING },
-                    reasonAm: { type: Type.STRING },
-                  },
-                  required: ['id', 'score', 'reason', 'reasonAm'],
-                },
-              },
-            },
-            required: [
-              'detectedItem',
-              'detectedItemAm',
-              'department',
-              'category',
-              'colors',
-              'styleKeywords',
-              'matches',
-            ],
-          },
-        },
-      });
+${JSON.stringify(catalog)}`;
 
-      const text = response.text;
-      if (!text) {
-        res.status(502).json({ error: 'Visual search returned an empty response.' });
-        return;
-      }
+    const result = await runAutoSwitchingAi({
+      mode: 'visual-search',
+      images: [{ data: parsedImage.data, mimeType: parsedImage.mimeType }],
+      prompt,
+    });
 
-      const data = JSON.parse(text);
-      data.colors = normalizeColors(data.colors);
-      res.json(data);
-    } catch (error) {
-      if (isQuotaError(error)) {
-        res.status(429).json({ error: 'Gemini AI rate limit reached. Please retry shortly.' });
-        return;
-      }
-      if (isTransientUnavailableError(error)) {
-        res.status(503).json({
-          error: 'Gemini AI is temporarily experiencing high demand. Wait a few seconds and try again.',
-        });
-        return;
-      }
-      res.status(502).json({
-        error: error instanceof Error ? error.message : 'Visual search failed.',
+    if (!result.ok) {
+      res.status(result.status).json({
+        error: result.error,
+        tried: result.tried,
+        fallbackAllowed: true,
       });
+      return;
     }
+
+    const data = { ...result.data };
+    data.colors = normalizeColors(data.colors);
+    data.aiSource = result.aiSource;
+    res.json(data);
   });
 
   app.use('/api', (_req, res) => {

@@ -52,9 +52,11 @@ import {
 import { useWaitlist, WaitlistManager } from './WaitlistManager';
 import {
   downscaleDataUrlForAi,
+  fetchAiJsonWithRetry,
   fileToOptimizedDataUrl,
   safeReadJsonResponse,
 } from '../utils/imageHelper';
+import { runBrowserGarmentAnalysis } from '../utils/browserVisionAi';
 
 interface StaffConsoleProps {
   language: Language;
@@ -146,6 +148,7 @@ export function StaffConsole({
   const [aiAnalyzing, setAiAnalyzing] = useState(false);
   const [batchAnalyzing, setBatchAnalyzing] = useState(false);
   const [aiNote, setAiNote] = useState('');
+  const [aiSourceUsed, setAiSourceUsed] = useState<string | null>(null);
   const [newName, setNewName] = useState('');
   const [newNameAm, setNewNameAm] = useState('');
   const [newBrand, setNewBrand] = useState('');
@@ -283,10 +286,21 @@ export function StaffConsole({
     const files = Array.from(event.target.files ?? []).slice(0, 8 - uploadedPhotos.length);
     if (!files.length) return;
     try {
-      const converted = await Promise.all(files.map((file) => fileToOptimizedDataUrl(file, 900, 0.78)));
+      // Process sequentially to avoid Android Chrome memory spikes on multi-photo uploads
+      const converted: string[] = [];
+      for (const file of files) {
+        const optimized = await fileToOptimizedDataUrl(file, 768, 0.76);
+        converted.push(optimized);
+      }
       const nextPhotos = [...uploadedPhotos, ...converted].slice(0, 8);
       setUploadedPhotos(nextPhotos);
-      setFeedback(null);
+      setFeedback({
+        type: 'info',
+        text:
+          language === 'en'
+            ? `${nextPhotos.length} photo(s) attached. Running AI recognition…`
+            : `${nextPhotos.length} ፎቶዎች ተጭነዋል። AI በመተንተን ላይ ነው…`,
+      });
       void handleAnalyzeWithAi(nextPhotos);
     } catch (err) {
       setFeedback({
@@ -304,7 +318,10 @@ export function StaffConsole({
     const files = Array.from(event.target.files ?? []).slice(0, 8 - current.length);
     if (!files.length) return;
     try {
-      const converted = await Promise.all(files.map((file) => fileToOptimizedDataUrl(file, 900, 0.78)));
+      const converted: string[] = [];
+      for (const file of files) {
+        converted.push(await fileToOptimizedDataUrl(file, 768, 0.76));
+      }
       setEditingProduct({
         ...editingProduct,
         images: [...current, ...converted].slice(0, 8),
@@ -317,6 +334,36 @@ export function StaffConsole({
     } finally {
       event.target.value = '';
     }
+  };
+
+  const analyzeGarmentWithAutoSwitch = async (
+    targetPhotos: string[],
+  ): Promise<AiGarmentAnalysis> => {
+    const aiReadyImages = await Promise.all(
+      targetPhotos.map((img) => downscaleDataUrlForAi(img, 448, 0.65)),
+    );
+    const parsed = await fetchAiJsonWithRetry<AiGarmentAnalysis & { error?: string }>(
+      '/api/ai/analyze-garment',
+      {
+        images: aiReadyImages,
+        note: aiNote,
+        existingCategories: categories.map((c) => c.name),
+      },
+      1,
+    );
+
+    if (parsed.ok && parsed.data) {
+      return parsed.data;
+    }
+
+    const serverReason =
+      parsed.data?.error || parsed.errorText || `Server AI unavailable (HTTP ${parsed.status})`;
+    return runBrowserGarmentAnalysis({
+      images: aiReadyImages,
+      note: aiNote,
+      existingCategories: categories.map((c) => c.name),
+      switchedFromReason: serverReason,
+    });
   };
 
   const handleAnalyzeWithAi = async (overridePhotos?: string[]) => {
@@ -333,26 +380,11 @@ export function StaffConsole({
     }
 
     setAiAnalyzing(true);
-    setFeedback(null);
     try {
-      const aiReadyImages = await Promise.all(
-        targetPhotos.map((img) => downscaleDataUrlForAi(img, 512, 0.68)),
-      );
-      const res = await fetch('/api/ai/analyze-garment', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({
-          images: aiReadyImages,
-          note: aiNote,
-          existingCategories: categories.map((c) => c.name),
-        }),
-      });
-      const parsed = await safeReadJsonResponse<AiGarmentAnalysis & { error?: string }>(res);
-      if (!parsed.ok || !parsed.data) {
-        throw new Error(parsed.data?.error || parsed.errorText || 'AI garment analysis failed.');
-      }
+      const analysis = await analyzeGarmentWithAutoSwitch(targetPhotos);
+      const sourceLabel = analysis.aiSource?.label || 'Belika AI';
+      setAiSourceUsed(sourceLabel);
 
-      const analysis = parsed.data;
       setNewName(analysis.name || '');
       setNewNameAm(analysis.nameAm || '');
       setNewBrand(analysis.brand || '');
@@ -418,12 +450,16 @@ export function StaffConsole({
       setNewStyleTags((analysis.styleTags ?? []).join(', '));
       setNewCustomizable(Boolean(analysis.customizable));
 
+      const switchNote = analysis.aiSource?.switchedFrom?.length
+        ? ` (auto-switched to ${sourceLabel})`
+        : ` (${sourceLabel})`;
+
       setFeedback({
         type: 'info',
         text:
           language === 'en'
-            ? `AI identified "${analysis.name}" (${analysis.brand || 'Boutique'}) · Material: ${analysis.fabric}. Now enter Price and select Color → Size → Quantity below.`
-            : `AI "${analysis.nameAm}" (${analysis.brand || ''}) እና ${analysis.fabric} ለይቷል። አሁን ዋጋ እና በቀለም መጠን/ብዛት ይምረጡ።`,
+            ? `AI identified "${analysis.name}" · Material: ${analysis.fabric}${switchNote}. Enter Price and select Color → Size → Quantity below.`
+            : `AI "${analysis.nameAm}" እና ${analysis.fabric} ለይቷል${switchNote}። አሁን ዋጋ እና በቀለም መጠን/ብዛት ይምረጡ።`,
       });
     } catch (err) {
       setFeedback({
@@ -440,26 +476,14 @@ export function StaffConsole({
     setBatchAnalyzing(true);
     setFeedback(null);
     let createdCount = 0;
+    let lastSourceLabel = '';
 
     try {
       const createdProducts: Product[] = [];
       for (let i = 0; i < uploadedPhotos.length; i += 1) {
         const photo = uploadedPhotos[i];
-        const aiPhoto = await downscaleDataUrlForAi(photo, 512, 0.68);
-        const res = await fetch('/api/ai/analyze-garment', {
-          method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            images: [aiPhoto],
-            note: aiNote,
-            existingCategories: categories.map((c) => c.name),
-          }),
-        });
-        const parsed = await safeReadJsonResponse<AiGarmentAnalysis & { error?: string }>(res);
-        if (!parsed.ok || !parsed.data) {
-          throw new Error(parsed.data?.error || parsed.errorText || `Failed on photo #${i + 1}`);
-        }
-        const analysis = parsed.data;
+        const analysis = await analyzeGarmentWithAutoSwitch([photo]);
+        lastSourceLabel = analysis.aiSource?.label || lastSourceLabel;
         const sizeList = analysis.recommendedSizes?.length
           ? analysis.recommendedSizes
           : ['M', 'L', 'XL'];
@@ -512,11 +536,12 @@ export function StaffConsole({
         setUploadedPhotos([]);
         setPerImageColors([]);
         setDetectedSwatches([]);
+        setAiSourceUsed(lastSourceLabel || null);
         setFeedback({
           type: 'info',
           text:
             language === 'en'
-              ? `Batch AI created & published ${createdCount} separate products from your selected photos.`
+              ? `Batch AI created & published ${createdCount} separate products${lastSourceLabel ? ` via ${lastSourceLabel}` : ''}.`
               : `AI ${createdCount} የተለያዩ ምርቶችን ፈጥሮ አትሟል።`,
         });
       }
@@ -658,6 +683,7 @@ export function StaffConsole({
     setPerImageColors([]);
     setDetectedSwatches([]);
     setAiNote('');
+    setAiSourceUsed(null);
     setNewName('');
     setNewNameAm('');
     setNewBrand('');
@@ -2167,7 +2193,7 @@ export function StaffConsole({
                   <input
                     ref={photoInputRef}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/*"
                     multiple
                     onChange={(e) => void handlePhotoUpload(e)}
                     className="hidden"
@@ -2252,6 +2278,12 @@ export function StaffConsole({
                       </span>
                     ))}
                   </div>
+                )}
+
+                {aiSourceUsed && (
+                  <p className="mt-2 text-[11px] font-medium text-[#1F5E3B]">
+                    {language === 'en' ? `Active AI Source: ${aiSourceUsed}` : `የተጠቀመው AI: ${aiSourceUsed}`}
+                  </p>
                 )}
               </div>
 
@@ -3173,7 +3205,7 @@ export function StaffConsole({
                   <input
                     ref={editPhotoInputRef}
                     type="file"
-                    accept="image/jpeg,image/png,image/webp"
+                    accept="image/*"
                     multiple
                     onChange={(e) => void handleEditPhotoUpload(e)}
                     className="hidden"

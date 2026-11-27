@@ -25,7 +25,7 @@ type Department = 'All' | 'Men' | 'Women' | 'Kids';
 type BranchDepartment = Exclude<Department, 'All'>;
 type Language = 'en' | 'am';
 type CustomerTab = 'shop' | 'wishlist' | 'cart';
-type StaffSection = 'orders' | 'catalog' | 'categories' | 'promos' | 'stock' | 'admin';
+type StaffSection = 'orders' | 'waitlist' | 'catalog' | 'categories' | 'promos' | 'stock' | 'admin';
 type SortOption = 'featured' | 'bestselling' | 'price-asc' | 'price-desc' | 'rating';
 type PriceBand = 'all' | 'under-2500' | '2500-5000' | 'over-5000';
 type PaymentMethod = 'cod' | 'telebirr' | 'cbe';
@@ -266,6 +266,21 @@ type StockMovement = {
   createdAt: string;
 };
 
+type WaitlistEntry = {
+  id: string;
+  productId: string;
+  productName: string;
+  variantId?: string;
+  size: string;
+  color: string;
+  email?: string;
+  phone?: string;
+  createdAt: string;
+  notifiedAt?: string;
+  dismissedAlert?: boolean;
+  status: 'pending' | 'notified';
+};
+
 type VisualSearchResult = {
   detectedItem: string;
   detectedItemAm: string;
@@ -276,9 +291,10 @@ type VisualSearchResult = {
   matches: Array<{ id: string; score: number; reason: string; reasonAm: string }>;
 };
 
-const SHARED_API_BASE = 'https://ais-pre-yz7izvq72qmobesx2qkbpb-269677610561.europe-west2.run.app';
-const DEV_API_BASE = 'https://ais-dev-yz7izvq72qmobesx2qkbpb-269677610561.europe-west2.run.app';
+const SHARED_API_BASE = 'https://ais-pre-jwwr5pzpayxofzxs32bi3w-13977699166.europe-west2.run.app';
+const DEV_API_BASE = 'https://ais-dev-jwwr5pzpayxofzxs32bi3w-13977699166.europe-west2.run.app';
 const DEFAULT_API_BASE = SHARED_API_BASE;
+const INSTAGRAM_URL = 'https://www.instagram.com/belika.store/';
 const BELIKA_SHOP_COORDS: DeliveryCoordinates = { lat: 9.0054, lng: 38.7636 };
 const FREE_DELIVERY_THRESHOLD = 5000;
 
@@ -334,37 +350,67 @@ const SIZE_GUIDE_CHARTS = {
 async function safeFetchJson<T = any>(
   url: string,
   options?: RequestInit,
+  retries = 1,
 ): Promise<T> {
-  const res = await fetch(url, options);
-  const rawText = await res.text();
-  const trimmed = rawText.trim();
-  const contentType = res.headers.get('content-type') || '';
+  let lastError: Error | null = null;
 
-  if (trimmed.startsWith('<') || contentType.includes('text/html')) {
-    if (res.url?.includes('__cookie_check') || url.includes('ais-dev-')) {
-      throw new Error(
-        'The AI Studio Dev URL (ais-dev-...) requires a browser sign-in cookie, so Expo Go cannot call it from your phone. In AI Studio click Share / Publish so your Shared URL (ais-pre-...) goes live, or test AI directly in the web preview.',
-      );
+  for (let attempt = 0; attempt <= retries; attempt += 1) {
+    const controller = new AbortController();
+    const timeoutId = setTimeout(() => controller.abort(), 22000);
+    try {
+      const res = await fetch(url, { ...options, signal: controller.signal });
+      const rawText = await res.text();
+      const trimmed = rawText.trim();
+      const contentType = res.headers.get('content-type') || '';
+
+      if (trimmed.startsWith('<') || contentType.includes('text/html')) {
+        if (res.url?.includes('__cookie_check') || url.includes('ais-dev-')) {
+          throw new Error(
+            'The AI Studio Dev URL (ais-dev-...) requires a browser sign-in cookie, so Expo Go cannot call it from your phone. In AI Studio click Share / Publish so your Shared URL (ais-pre-...) goes live, or test AI directly in the web preview.',
+          );
+        }
+        if (res.status === 404 && url.includes('ais-pre-')) {
+          throw new Error(
+            'Your Shared App URL (ais-pre-...) is not published yet (404). Open AI Studio, click Share / Publish App to activate it, then tap Test Server below.',
+          );
+        }
+        const htmlErr = new Error(`Server returned an HTML page (HTTP ${res.status}) instead of JSON.`);
+        if (res.status >= 500 && attempt < retries) {
+          lastError = htmlErr;
+          await new Promise((r) => setTimeout(r, 1100));
+          continue;
+        }
+        throw htmlErr;
+      }
+
+      let data: any;
+      try {
+        data = trimmed ? JSON.parse(trimmed) : {};
+      } catch {
+        throw new Error(`Invalid JSON response from server (HTTP ${res.status}).`);
+      }
+
+      if (!res.ok) {
+        throw new Error(data?.error || `Request failed (HTTP ${res.status}).`);
+      }
+      return data as T;
+    } catch (err) {
+      lastError = err instanceof Error ? err : new Error('Network request failed.');
+      const msg = lastError.message;
+      const isNonRetryable =
+        msg.includes('not published yet') ||
+        msg.includes('browser sign-in cookie') ||
+        msg.includes('Request failed (HTTP 4');
+      if (isNonRetryable || attempt >= retries) {
+        throw lastError;
+      }
+      await new Promise((r) => setTimeout(r, 1100));
+    } finally {
+      clearTimeout(timeoutId);
     }
-    if (res.status === 404 && url.includes('ais-pre-')) {
-      throw new Error(
-        'Your Shared App URL (ais-pre-...) is not published yet (404). Open AI Studio, click Share / Publish App to activate it, then tap Test Server below.',
-      );
-    }
-    throw new Error(`Server returned an HTML page (HTTP ${res.status}) instead of JSON.`);
   }
 
-  let data: any;
-  try {
-    data = trimmed ? JSON.parse(trimmed) : {};
-  } catch {
-    throw new Error(`Invalid JSON response from server (HTTP ${res.status}).`);
-  }
-
-  if (!res.ok) {
-    throw new Error(data?.error || `Request failed (HTTP ${res.status}).`);
-  }
-  return data as T;
+  throw lastError || new Error('Network request failed.');
 }
 
 const ADDIS_ZONES: Array<{ label: string; labelAm: string; coords: DeliveryCoordinates }> = [
@@ -1073,6 +1119,7 @@ const STORAGE_KEYS = {
   profile: 'belika:v1:profile',
   branches: 'belika:v1:branches',
   supportMessages: 'belika:v1:supportMessages',
+  waitlist: 'belika:v1:waitlist',
   apiBaseUrl: 'belika:v2:apiBaseUrl',
 };
 
@@ -1170,6 +1217,7 @@ const COPY = {
     filters: 'Filters',
     clearFilters: 'Reset',
     myOrders: 'Recent Orders & Tracking',
+    backToShop: 'Back to Shop',
   },
   am: {
     shop: 'መደብር',
@@ -1264,25 +1312,51 @@ const COPY = {
     filters: 'ማጣሪያ',
     clearFilters: 'አጽዳ',
     myOrders: 'የቅርብ ትዕዛዞች እና ክትትል',
+    backToShop: 'ወደ መደብር ተመለስ',
   },
 };
 
 const COLORS = {
-  ivory: '#FAF7F2',
-  forest: '#1A332A',
-  forestSoft: '#27473B',
-  ink: '#1F2421',
-  terracotta: '#C06C3E',
-  gold: '#D8B376',
+  ivory: '#FFFFFF',
+  forest: '#111111',
+  forestSoft: '#222222',
+  ink: '#111111',
+  terracotta: '#C83228',
+  crimson: '#C83228',
+  crimsonSoft: '#FDF2F2',
+  crimsonBorder: '#F2C6C2',
+  gold: '#C99D54',
   white: '#FFFFFF',
-  muted: '#646B66',
-  line: '#E6DFD3',
-  sand: '#EFE9DE',
+  muted: '#666664',
+  subtle: '#8E8E89',
+  line: '#E6E6E2',
+  lineStrong: '#DCDCD7',
+  sand: '#F7F7F5',
+  surfaceAlt: '#F0F0EC',
 };
 
 const HERO_PREVIEW_PHOTO = require('./assets/hero_editorial.jpg');
 const BELIKA_LOGO_ICON = require('./assets/belika_logo_icon.jpg');
 const BELIKA_LOGO_SPLASH = require('./assets/belika_logo_splash.jpg');
+const BELIKA_LOGO_TRANSPARENT = require('./assets/belika_logo_transparent.png');
+
+const CATEGORY_THUMBNAILS: Record<string, any> = {
+  'Dresses & Kemis': require('./assets/womens_kemis.jpg'),
+  'Jumpsuits & Sets': require('./assets/womens_jumpsuit.jpg'),
+  'Tops & Crops': require('./assets/cotton_tee.jpg'),
+  'Skirts & Tights': require('./assets/womens_kemis.jpg'),
+  'Women Shoes': require('./assets/womens_flats.jpg'),
+  'Outerwear & Jackets': require('./assets/mens_jacket.jpg'),
+  'Tops & Polos': require('./assets/polo_trio.jpg'),
+  'Suits & Sets': require('./assets/mens_suit.jpg'),
+  'Trousers & Denim': require('./assets/cargo_trousers.jpg'),
+  'Men Shoes': require('./assets/kids_sneakers.jpg'),
+  'Jackets & Outerwear': require('./assets/mens_jacket.jpg'),
+  'Kids Dresses & Sets': require('./assets/womens_jumpsuit.jpg'),
+  'Kids Tops & Bottoms': require('./assets/cotton_tee.jpg'),
+  'Kids Shoes': require('./assets/kids_sneakers.jpg'),
+  'Kids Outerwear': require('./assets/mens_jacket.jpg'),
+};
 
 const HERO_PROMO_SLIDES: HeroPromoSlide[] = [
   {
@@ -1297,7 +1371,7 @@ const HERO_PROMO_SLIDES: HeroPromoSlide[] = [
     ctaEn: 'Explore Collection',
     ctaAm: 'ስብስቡን ይመልከቱ',
     image: require('./assets/hero_editorial.jpg'),
-    accentHex: '#C06C3E',
+    accentHex: '#C83228',
   },
   {
     id: 'promo-men-trending',
@@ -1311,7 +1385,7 @@ const HERO_PROMO_SLIDES: HeroPromoSlide[] = [
     ctaEn: 'Shop Belika Man',
     ctaAm: 'የወንዶች ክፍል ይዩ',
     image: require('./assets/mens_suit.jpg'),
-    accentHex: '#244035',
+    accentHex: '#C83228',
   },
   {
     id: 'promo-sale-all',
@@ -1325,7 +1399,7 @@ const HERO_PROMO_SLIDES: HeroPromoSlide[] = [
     ctaEn: 'Explore Deals',
     ctaAm: 'ቅናሾችን ይመልከቱ',
     image: require('./assets/polo_trio.jpg'),
-    accentHex: '#A6562D',
+    accentHex: '#C83228',
   },
   {
     id: 'promo-kids-new',
@@ -1339,7 +1413,7 @@ const HERO_PROMO_SLIDES: HeroPromoSlide[] = [
     ctaEn: 'Shop Belika Kids',
     ctaAm: 'የልጆች ክፍል ይዩ',
     image: require('./assets/kids_sneakers.jpg'),
-    accentHex: '#275E52',
+    accentHex: '#C83228',
   },
 ];
 
@@ -1425,28 +1499,96 @@ function BoutiqueSearchIcon({ color = COLORS.muted }: { color?: string }) {
 function BoutiqueHomeIcon({ color }: { color: string }) {
   return (
     <View style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}>
+      <View
+        style={{
+          width: 15,
+          height: 5,
+          borderWidth: 1.5,
+          borderColor: color,
+          borderBottomWidth: 0,
+        }}
+      />
+      <View
+        style={{
+          width: 13,
+          height: 9,
+          borderWidth: 1.5,
+          borderColor: color,
+          alignItems: 'center',
+          justifyContent: 'flex-end',
+        }}
+      >
+        <View style={{ width: 4, height: 4.5, backgroundColor: color }} />
+      </View>
+    </View>
+  );
+}
+
+function BoutiqueCategoriesIcon({ color }: { color: string }) {
+  return (
+    <View style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}>
       <View style={{ flexDirection: 'row', gap: 2.5, marginBottom: 2.5 }}>
-        <View style={{ width: 6.5, height: 6.5, borderRadius: 1.5, borderWidth: 1.7, borderColor: color }} />
-        <View style={{ width: 6.5, height: 6.5, borderRadius: 1.5, borderWidth: 1.7, borderColor: color }} />
+        <View style={{ width: 6, height: 6, borderWidth: 1.5, borderColor: color }} />
+        <View style={{ width: 6, height: 6, borderWidth: 1.5, borderColor: color }} />
       </View>
       <View style={{ flexDirection: 'row', gap: 2.5 }}>
-        <View style={{ width: 6.5, height: 6.5, borderRadius: 1.5, borderWidth: 1.7, borderColor: color }} />
-        <View style={{ width: 6.5, height: 6.5, borderRadius: 1.5, backgroundColor: color }} />
+        <View style={{ width: 6, height: 6, borderWidth: 1.5, borderColor: color }} />
+        <View style={{ width: 6, height: 6, borderWidth: 1.5, borderColor: color }} />
       </View>
+    </View>
+  );
+}
+
+function BoutiqueCameraIcon({ color }: { color: string }) {
+  return (
+    <View style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: 6, height: 2.5, backgroundColor: color, marginBottom: 0.5 }} />
+      <View
+        style={{
+          width: 15,
+          height: 11,
+          borderWidth: 1.6,
+          borderColor: color,
+          borderRadius: 1.5,
+          alignItems: 'center',
+          justifyContent: 'center',
+        }}
+      >
+        <View style={{ width: 5, height: 5, borderRadius: 2.5, borderWidth: 1.4, borderColor: color }} />
+      </View>
+    </View>
+  );
+}
+
+function BoutiqueUserIcon({ color }: { color: string }) {
+  return (
+    <View style={{ width: 18, height: 18, alignItems: 'center', justifyContent: 'center' }}>
+      <View style={{ width: 6.5, height: 6.5, borderRadius: 3.5, borderWidth: 1.5, borderColor: color, marginBottom: 1.5 }} />
+      <View
+        style={{
+          width: 12,
+          height: 6,
+          borderTopLeftRadius: 6,
+          borderTopRightRadius: 6,
+          borderWidth: 1.5,
+          borderBottomWidth: 0,
+          borderColor: color,
+        }}
+      />
     </View>
   );
 }
 
 function BoutiqueBagIcon({ color }: { color: string }) {
   return (
-    <View style={{ width: 18, height: 19, alignItems: 'center', justifyContent: 'flex-end' }}>
+    <View style={{ width: 16, height: 17, alignItems: 'center', justifyContent: 'flex-end' }}>
       <View
         style={{
-          width: 8,
-          height: 5,
-          borderTopLeftRadius: 4,
-          borderTopRightRadius: 4,
-          borderWidth: 1.7,
+          width: 7,
+          height: 4.5,
+          borderTopLeftRadius: 3.5,
+          borderTopRightRadius: 3.5,
+          borderWidth: 1.5,
           borderBottomWidth: 0,
           borderColor: color,
           marginBottom: -1,
@@ -1454,10 +1596,9 @@ function BoutiqueBagIcon({ color }: { color: string }) {
       />
       <View
         style={{
-          width: 14,
-          height: 12,
-          borderRadius: 2.5,
-          borderWidth: 1.7,
+          width: 12.5,
+          height: 10.5,
+          borderWidth: 1.5,
           borderColor: color,
         }}
       />
@@ -1469,10 +1610,8 @@ function TibebStrip() {
   return (
     <View style={styles.tibebStrip}>
       <View style={[styles.tibebSegment, { backgroundColor: COLORS.terracotta, flex: 2 }]} />
-      <View style={[styles.tibebSegment, { backgroundColor: COLORS.gold, flex: 1 }]} />
-      <View style={[styles.tibebSegment, { backgroundColor: COLORS.ivory, flex: 1 }]} />
+      <View style={[styles.tibebSegment, { backgroundColor: COLORS.ink, flex: 4 }]} />
       <View style={[styles.tibebSegment, { backgroundColor: COLORS.terracotta, flex: 2 }]} />
-      <View style={[styles.tibebSegment, { backgroundColor: COLORS.gold, flex: 1 }]} />
     </View>
   );
 }
@@ -1643,6 +1782,12 @@ export default function App() {
   const [query, setQuery] = useState('');
 
   const [showFilters, setShowFilters] = useState(false);
+  const [dealsOnly, setDealsOnly] = useState(false);
+  const [showCategoryDrawer, setShowCategoryDrawer] = useState(false);
+  const [drawerBrowseDep, setDrawerBrowseDep] = useState<Department>('All');
+  const [drawerCatQuery, setDrawerCatQuery] = useState('');
+  const [drawerViewMode, setDrawerViewMode] = useState<'grid' | 'expanded'>('grid');
+  const [flashSecsLeft, setFlashSecsLeft] = useState(2 * 3600 + 48 * 60 + 15);
   const [showSplash, setShowSplash] = useState(true);
   const [showPromoBanner, setShowPromoBanner] = useState(true);
   const [colorFilter, setColorFilter] = useState<string>('All');
@@ -1671,6 +1816,8 @@ export default function App() {
   const [candidateFilter, setCandidateFilter] = useState<CandidateFilter>('pending');
   const [draftSourceId, setDraftSourceId] = useState<string | null>(null);
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(DEFAULT_API_BASE);
+  const [serverReachable, setServerReachable] = useState<'checking' | 'online' | 'not-published' | 'offline'>('checking');
+  const [showServerConfigInAuth, setShowServerConfigInAuth] = useState(false);
   const [expandedExpoProducts, setExpandedExpoProducts] = useState<Record<string, boolean>>({});
   const [expandedExpoSizes, setExpandedExpoSizes] = useState<Record<string, boolean>>({});
   const [addExpoColorInputs, setAddExpoColorInputs] = useState<
@@ -1716,6 +1863,16 @@ export default function App() {
   const [supportOrderId, setSupportOrderId] = useState('');
   const [supportMessageText, setSupportMessageText] = useState('');
   const [supportFeedback, setSupportFeedback] = useState<string | null>(null);
+
+  // Waitlist & Track Order Lookup
+  const [waitlistEntries, setWaitlistEntries] = useState<WaitlistEntry[]>([]);
+  const [waitlistContact, setWaitlistContact] = useState('');
+  const [showTrackLookupModal, setShowTrackLookupModal] = useState(false);
+  const [trackOrderIdInput, setTrackOrderIdInput] = useState('');
+  const [trackPhoneInput, setTrackPhoneInput] = useState('');
+  const [trackLookupResult, setTrackLookupResult] = useState<StoreOrder | null>(null);
+  const [trackLookupError, setTrackLookupError] = useState<string | null>(null);
+  const [trackLookupLoading, setTrackLookupLoading] = useState(false);
 
   // Studio Category Filter + Matrix Variant Builder + Owner Admin
   const [catViewDept, setCatViewDept] = useState<Department>('All');
@@ -1836,6 +1993,7 @@ export default function App() {
         const savedTelegramCandidates = saved.get(STORAGE_KEYS.telegramCandidates);
         const savedBranches = saved.get(STORAGE_KEYS.branches);
         const savedSupport = saved.get(STORAGE_KEYS.supportMessages);
+        const savedWaitlist = saved.get(STORAGE_KEYS.waitlist);
         const savedApiBase = saved.get(STORAGE_KEYS.apiBaseUrl);
 
         if (savedProducts) {
@@ -1906,13 +2064,19 @@ export default function App() {
           const parsed = JSON.parse(savedSupport);
           if (Array.isArray(parsed)) setSupportMessages(parsed);
         }
+        if (savedWaitlist) {
+          const parsed = JSON.parse(savedWaitlist);
+          if (Array.isArray(parsed)) setWaitlistEntries(parsed);
+        }
         if (savedTelegramCandidates) {
           const parsed = JSON.parse(savedTelegramCandidates);
           if (Array.isArray(parsed)) setTelegramCandidates(parsed);
         }
         if (savedApiBase && savedApiBase.trim()) {
           const cleaned = savedApiBase.trim();
-          setApiBaseUrl(cleaned === DEV_API_BASE ? SHARED_API_BASE : cleaned);
+          const isStaleProjectUrl =
+            cleaned.includes('yz7izvq72qmobesx2qkbpb') || cleaned === DEV_API_BASE;
+          setApiBaseUrl(isStaleProjectUrl ? SHARED_API_BASE : cleaned);
         }
       } catch (error) {
         console.warn('Could not load Belika local data', error);
@@ -1940,7 +2104,29 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    const timer = setInterval(() => {
+      setFlashSecsLeft((prev) => (prev > 0 ? prev - 1 : 2 * 3600 + 48 * 60 + 15));
+    }, 1000);
+    return () => clearInterval(timer);
+  }, []);
+
+  useEffect(() => {
     const base = apiBaseUrl.replace(/\/+$/, '');
+    setServerReachable('checking');
+    fetch(`${base}/api/health`)
+      .then(async (res) => {
+        const text = await res.text();
+        if (res.status === 404 && base.includes('ais-pre-')) {
+          setServerReachable('not-published');
+          return;
+        }
+        if (!res.ok || text.trim().startsWith('<')) {
+          setServerReachable('offline');
+          return;
+        }
+        setServerReachable('online');
+      })
+      .catch(() => setServerReachable('offline'));
     fetch(`${base}/api/store/branches`)
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
@@ -1951,6 +2137,12 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (typeof data?.hasOwner === 'boolean') setHasOwnerSetup(data.hasOwner);
+      })
+      .catch(() => {});
+    fetch(`${base}/api/waitlist`)
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.waitlist)) setWaitlistEntries(data.waitlist);
       })
       .catch(() => {});
   }, [apiBaseUrl]);
@@ -1969,6 +2161,7 @@ export default function App() {
       [STORAGE_KEYS.profile, JSON.stringify(customerProfile || {})],
       [STORAGE_KEYS.branches, JSON.stringify(branches)],
       [STORAGE_KEYS.supportMessages, JSON.stringify(supportMessages)],
+      [STORAGE_KEYS.waitlist, JSON.stringify(waitlistEntries)],
       [STORAGE_KEYS.telegramCandidates, JSON.stringify(telegramCandidates)],
       [STORAGE_KEYS.apiBaseUrl, apiBaseUrl],
     ]).catch((error) => console.warn('Could not save Belika local data', error));
@@ -1985,6 +2178,7 @@ export default function App() {
     customerProfile,
     branches,
     supportMessages,
+    waitlistEntries,
     telegramCandidates,
     apiBaseUrl,
   ]);
@@ -2126,6 +2320,7 @@ export default function App() {
     (colorFilter !== 'All' ? 1 : 0) +
     (sizeFilter !== 'All' ? 1 : 0) +
     (priceBand !== 'all' ? 1 : 0) +
+    (dealsOnly ? 1 : 0) +
     (sortBy !== 'featured' ? 1 : 0);
 
   const results = useMemo(() => {
@@ -2142,6 +2337,7 @@ export default function App() {
         !search ||
         product.name.toLowerCase().includes(search) ||
         product.nameAm.includes(query.trim()) ||
+        (product.brand ?? '').toLowerCase().includes(search) ||
         product.category.toLowerCase().includes(search) ||
         (product.styleTags ?? []).some((tag) => tag.toLowerCase().includes(search));
       const matchesColor =
@@ -2162,6 +2358,9 @@ export default function App() {
         (priceBand === 'under-2500' && product.price < 2500) ||
         (priceBand === '2500-5000' && product.price >= 2500 && product.price <= 5000) ||
         (priceBand === 'over-5000' && product.price > 5000);
+      const matchesDeal =
+        !dealsOnly ||
+        Boolean((product.compareAtPrice && product.compareAtPrice > product.price) || product.badge === 'Flash Drop');
       const isSaved = activeTab !== 'wishlist' || favorites.includes(product.id);
       return (
         inDepartment &&
@@ -2171,6 +2370,7 @@ export default function App() {
         matchesColor &&
         matchesSize &&
         matchesPrice &&
+        matchesDeal &&
         isSaved
       );
     });
@@ -2190,6 +2390,7 @@ export default function App() {
     colorFilter,
     sizeFilter,
     priceBand,
+    dealsOnly,
     sortBy,
     activeTab,
     favorites,
@@ -2375,14 +2576,14 @@ export default function App() {
         source === 'camera'
           ? await ImagePicker.launchCameraAsync({
               mediaTypes: ['images'],
-              quality: 0.55,
+              quality: 0.42,
               base64: true,
             })
           : await ImagePicker.launchImageLibraryAsync({
               mediaTypes: ['images'],
               allowsMultipleSelection: true,
               selectionLimit: 8,
-              quality: 0.55,
+              quality: 0.42,
               base64: true,
             });
 
@@ -2484,10 +2685,11 @@ export default function App() {
       setNewSizeGuidanceAm(data.sizeGuidanceAm || '');
       setNewCustomizable(Boolean(data.customizable));
 
+      const sourceTag = data.aiSource?.label ? ` [${data.aiSource.label}]` : '';
       const summary =
         language === 'en'
-          ? `AI detected "${data.name}"${data.brand ? ` (${data.brand})` : ''} · ${data.fabric || 'Material'} · ${data.department} → ${data.category}. Now enter Price, Sizes & Quantity manually.`
-          : `AI "${data.nameAm || data.name}"${data.brand ? ` (${data.brand})` : ''} እና ${data.fabric || ''} ለይቷል። አሁን ዋጋ፣ መጠንና ብዛት ያስገቡ።`;
+          ? `AI detected "${data.name}"${data.brand ? ` (${data.brand})` : ''} · ${data.fabric || 'Material'} · ${data.department} → ${data.category}${sourceTag}. Now enter Price, Sizes & Quantity manually.`
+          : `AI "${data.nameAm || data.name}"${data.brand ? ` (${data.brand})` : ''} እና ${data.fabric || ''} ለይቷል${sourceTag}። አሁን ዋጋ፣ መጠንና ብዛት ያስገቡ።`;
       setAiStatusMsg(summary);
       if (!silentErrors) {
         Alert.alert('AI Recognized', summary);
@@ -2587,12 +2789,19 @@ export default function App() {
     setServerTestMsg(language === 'en' ? 'Checking server…' : 'በመፈተሽ ላይ…');
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      const health = await safeFetchJson<{ ok?: boolean; aiConfigured?: boolean; mapsConfigured?: boolean }>(
-        `${base}/api/health`,
-      );
+      const health = await safeFetchJson<{
+        ok?: boolean;
+        aiConfigured?: boolean;
+        aiSources?: Array<{ id: string; label: string; coolingDown?: boolean }>;
+        mapsConfigured?: boolean;
+      }>(`${base}/api/health`);
+      const sourceCount = Array.isArray(health.aiSources) ? health.aiSources.length : 0;
+      const aiSummary = health.aiConfigured
+        ? `Ready (${sourceCount || 1} source${sourceCount === 1 ? '' : 's'})`
+        : 'No server AI key';
       setServerTestMsg(
         health.ok
-          ? `Connected ✅ · AI: ${health.aiConfigured ? 'Ready' : 'No key'} · Maps: ${health.mapsConfigured ? 'Ready' : 'No key'}`
+          ? `Connected ✅ · AI: ${aiSummary} · Maps: ${health.mapsConfigured ? 'Ready' : 'No key'}`
           : 'Server responded, but status was not OK.',
       );
     } catch (err) {
@@ -2814,6 +3023,34 @@ export default function App() {
     }
   };
 
+  const continueOfflineCustomer = () => {
+    const cleanName = authName.trim() || customerName.trim() || 'Belika Guest';
+    const cleanPhone = authPhone.trim() || authIdentifier.trim() || customerPhone.trim();
+    if (!cleanPhone) {
+      setAuthError(
+        language === 'en'
+          ? 'Enter your phone number above to continue offline.'
+          : 'ለመቀጠል እባክዎ ስልክ ቁጥርዎን ያስገቡ።',
+      );
+      return;
+    }
+    const localUser: AuthUser = {
+      id: `local-${Date.now()}`,
+      name: cleanName,
+      identifier: cleanPhone,
+      phone: cleanPhone,
+      role: 'customer',
+      assignedBranch: 'All',
+      active: true,
+      createdAt: new Date().toISOString(),
+    };
+    setCurrentUser(localUser);
+    setCustomerName(cleanName);
+    setCustomerPhone(cleanPhone);
+    setAuthError(null);
+    setShowAuthModal(false);
+  };
+
   const handleLogout = () => {
     if (authToken) {
       const base = apiBaseUrl.replace(/\/+$/, '');
@@ -2856,6 +3093,148 @@ export default function App() {
     }
     setSupportMessageText('');
     setSupportFeedback(language === 'en' ? 'Message sent to Belika Support!' : 'መልዕክትዎ ወደ ቤሊካ ድጋፍ ተልኳል!');
+  };
+
+  const joinWaitlist = async (
+    product: Product,
+    size: string,
+    color: string,
+    rawContact: string,
+  ) => {
+    const contact = rawContact.trim();
+    if (!contact) {
+      Alert.alert(
+        language === 'en' ? 'Contact required' : 'ስልክ ወይም ኢሜል ያስገቡ',
+        language === 'en'
+          ? 'Enter your phone number or email so we can alert you when restocked.'
+          : 'ዕቃው ሲገባ እንድናሳውቅዎ ስልክ ቁጥር ወይም ኢሜል ያስገቡ።',
+      );
+      return;
+    }
+    const isEmail = contact.includes('@');
+    const entry: WaitlistEntry = {
+      id: `wl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      productId: product.id,
+      productName: product.name,
+      size: size || 'Standard',
+      color: color || 'Default',
+      email: isEmail ? contact : undefined,
+      phone: isEmail ? undefined : contact,
+      createdAt: new Date().toISOString(),
+      dismissedAlert: false,
+      status: 'pending',
+    };
+    setWaitlistEntries((prev) => [entry, ...prev]);
+    setWaitlistContact('');
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      await fetch(`${base}/api/waitlist`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify(entry),
+      });
+    } catch {
+      // Saved locally
+    }
+    Alert.alert(
+      language === 'en' ? 'Alert saved' : 'ማሳወቂያ ተመዝግቧል',
+      language === 'en'
+        ? `We will notify you when ${product.name} (${entry.size} · ${entry.color}) is restocked.`
+        : `${product.nameAm} ሲገባ እናሳውቅዎታለን።`,
+    );
+  };
+
+  const notifyWaitlistEntries = async (ids: string[]) => {
+    if (ids.length === 0) return;
+    const idSet = new Set(ids);
+    const nowIso = new Date().toISOString();
+    setWaitlistEntries((prev) =>
+      prev.map((item) =>
+        idSet.has(item.id)
+          ? { ...item, status: 'notified', notifiedAt: nowIso, dismissedAlert: false }
+          : item,
+      ),
+    );
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      await fetch(`${base}/api/waitlist/notify-batch`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ ids }),
+      });
+    } catch {
+      // Saved locally
+    }
+  };
+
+  const dismissWaitlistAlert = async (id: string) => {
+    setWaitlistEntries((prev) =>
+      prev.map((item) => (item.id === id ? { ...item, dismissedAlert: true } : item)),
+    );
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      await fetch(`${base}/api/waitlist/${id}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ dismissedAlert: true }),
+      });
+    } catch {
+      // ignore offline
+    }
+  };
+
+  const removeWaitlistEntry = async (id: string) => {
+    setWaitlistEntries((prev) => prev.filter((item) => item.id !== id));
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      await fetch(`${base}/api/waitlist/${id}`, { method: 'DELETE' });
+    } catch {
+      // ignore offline
+    }
+  };
+
+  const handleTrackOrderLookup = async () => {
+    const idClean = trackOrderIdInput.trim().toUpperCase();
+    const phoneDigits = trackPhoneInput.replace(/\D/g, '').slice(-9);
+    if (!idClean || phoneDigits.length < 7) {
+      setTrackLookupError(
+        language === 'en'
+          ? 'Enter both Order ID (e.g. BL-123456) and your customer phone number.'
+          : 'የትዕዛዝ መለያ እና ስልክ ቁጥር ያስገቡ።',
+      );
+      return;
+    }
+    setTrackLookupError(null);
+    const localHit = orders.find(
+      (o) =>
+        o.id.toUpperCase() === idClean &&
+        o.customerPhone.replace(/\D/g, '').slice(-9) === phoneDigits,
+    );
+    if (localHit) {
+      setTrackLookupResult(localHit);
+      return;
+    }
+    setTrackLookupLoading(true);
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      const data = await safeFetchJson<{ order?: StoreOrder }>(
+        `${base}/api/orders/track?orderId=${encodeURIComponent(idClean)}&phone=${encodeURIComponent(trackPhoneInput.trim())}`,
+      );
+      if (data.order) {
+        setTrackLookupResult(data.order);
+      } else {
+        setTrackLookupError('Order not found.');
+      }
+    } catch (err) {
+      setTrackLookupError(
+        err instanceof Error
+          ? err.message
+          : 'No matching order found for that Order ID and phone number.',
+      );
+      setTrackLookupResult(null);
+    } finally {
+      setTrackLookupLoading(false);
+    }
   };
 
   const addMatrixToUpload = () => {
@@ -3672,6 +4051,7 @@ export default function App() {
     setColorFilter('All');
     setSizeFilter('All');
     setPriceBand('all');
+    setDealsOnly(false);
     setSortBy('featured');
     setQuery('');
   };
@@ -3716,16 +4096,19 @@ export default function App() {
           <View style={styles.promoBanner}>
             <TouchableOpacity
               onPress={() => {
-                setPromoInput('BELIKA10');
+                applyPromoCode('BELIKA10');
                 setActiveTab('cart');
               }}
-              style={{ flex: 1 }}
+              style={styles.promoBannerContent}
             >
               <Text style={styles.promoBannerText} numberOfLines={1}>
                 {language === 'en'
-                  ? 'Free Addis delivery ETB 5,000+ · Code BELIKA10 (10% off)'
-                  : 'ከ5,000 ብር በላይ ነፃ ማድረስ · ኮድ BELIKA10'}
+                  ? 'Free Addis delivery ETB 5,000+ ·'
+                  : 'ከ5,000 ብር በላይ ነፃ ማድረስ ·'}
               </Text>
+              <View style={styles.promoBadgePill}>
+                <Text style={styles.promoBadgePillText}>BELIKA10</Text>
+              </View>
             </TouchableOpacity>
             <TouchableOpacity onPress={() => setShowPromoBanner(false)} style={styles.promoCloseBtn}>
               <Text style={styles.promoCloseText}>×</Text>
@@ -3733,18 +4116,29 @@ export default function App() {
           </View>
         )}
 
-        {/* Header */}
+        {/* Strict Single-Row Gallery Top Header */}
         <View style={styles.header}>
           <TouchableOpacity
             style={styles.brand}
-            onPress={() => setActiveTab('shop')}
+            onPress={() => {
+              setActiveTab('shop');
+              setDepartment('All');
+              setSelectedCategory('All');
+              setSelectedSubcategory('All');
+              setDealsOnly(false);
+              mainScrollRef.current?.scrollTo({ y: 0, animated: true });
+            }}
             accessibilityLabel="Belika home"
           >
             <Image
-              source={BELIKA_LOGO_SPLASH}
+              source={BELIKA_LOGO_TRANSPARENT}
               style={styles.brandWordmarkImage}
               resizeMode="contain"
             />
+            <View style={styles.brandDivider} />
+            <Text style={styles.brandOnlineLabel} numberOfLines={1}>
+              {language === 'en' ? 'ONLINE STORE' : 'ኦንላይን መደብር'}
+            </Text>
           </TouchableOpacity>
 
           <View style={styles.headerActions}>
@@ -3757,35 +4151,67 @@ export default function App() {
                 {language === 'en' ? 'አማ' : 'EN'}
               </Text>
             </TouchableOpacity>
-            <TouchableOpacity
-              style={styles.staffChipButton}
-              onPress={() => {
-                setAuthError(null);
-                setShowAuthModal(true);
-              }}
-              accessibilityLabel="Account"
-            >
-              <Text style={styles.staffChipText} numberOfLines={1}>
-                {currentUser
-                  ? currentUser.name.split(' ')[0]
-                  : language === 'en'
-                    ? 'Sign In'
-                    : 'ግባ'}
-              </Text>
-            </TouchableOpacity>
             {isStaffUser && (
               <TouchableOpacity
-                style={[styles.staffChipButton, { backgroundColor: COLORS.forest }]}
+                style={styles.studioHeaderBtn}
                 onPress={() => setShowStaff(true)}
                 accessibilityLabel={t.staff}
               >
-                <Text style={[styles.staffChipText, { color: COLORS.white }]} numberOfLines={1}>
+                <Text style={styles.studioHeaderBtnText} numberOfLines={1}>
                   {t.staff}
                 </Text>
               </TouchableOpacity>
             )}
+            <TouchableOpacity
+              style={styles.bagHeaderBtn}
+              onPress={() => setActiveTab('cart')}
+              accessibilityLabel="Open shopping bag"
+            >
+              <BoutiqueBagIcon color={COLORS.white} />
+              <Text style={styles.bagHeaderBtnText} numberOfLines={1}>
+                {t.bag} ({cartCount})
+              </Text>
+            </TouchableOpacity>
           </View>
         </View>
+
+        {/* Live Back-in-Stock Waitlist Alert Banner */}
+        {(() => {
+          const readyAlerts = waitlistEntries.filter(
+            (w) => w.status === 'notified' && !w.dismissedAlert,
+          );
+          if (readyAlerts.length === 0) return null;
+          const firstAlert = readyAlerts[0];
+          const prod = products.find((p) => p.id === firstAlert.productId);
+          return (
+            <View style={styles.waitlistTopBanner}>
+              <View style={{ flex: 1, marginRight: 8 }}>
+                <Text style={styles.waitlistTopTitle} numberOfLines={1}>
+                  🔔 {language === 'en' ? 'Back in Stock:' : 'ተመልሶ ገብቷል፦'} {firstAlert.productName}
+                </Text>
+                <Text style={styles.waitlistTopSub} numberOfLines={1}>
+                  {firstAlert.size} · {firstAlert.color}
+                </Text>
+              </View>
+              {prod && (
+                <TouchableOpacity
+                  style={styles.waitlistTopViewBtn}
+                  onPress={() => openProductDetails(prod)}
+                >
+                  <Text style={styles.waitlistTopViewText}>
+                    {language === 'en' ? 'View' : 'እይ'}
+                  </Text>
+                </TouchableOpacity>
+              )}
+              <TouchableOpacity
+                onPress={() => void dismissWaitlistAlert(firstAlert.id)}
+                style={{ paddingHorizontal: 6, paddingVertical: 4 }}
+              >
+                <Text style={{ color: COLORS.white, fontSize: 16, fontWeight: '700' }}>×</Text>
+              </TouchableOpacity>
+            </View>
+          );
+        })()}
 
         {/* Shop / Wishlist Content */}
         {activeTab !== 'cart' ? (
@@ -3794,44 +4220,113 @@ export default function App() {
             contentContainerStyle={styles.content}
             keyboardShouldPersistTaps="handled"
           >
-            {/* Search + Camera AI Visual Search Inside Bar + Filter Toggle */}
-            <View style={styles.searchRow}>
-              <View style={styles.searchBox}>
-                <BoutiqueSearchIcon />
-                <TextInput
-                  value={query}
-                  onChangeText={setQuery}
-                  placeholder={t.search}
-                  placeholderTextColor={COLORS.muted}
-                  style={styles.searchInput}
-                />
-                {query.length > 0 && (
-                  <TouchableOpacity onPress={() => setQuery('')} style={styles.clearSearchBtn}>
-                    <Text style={styles.clearSearchText}>×</Text>
+            {/* Compact Mobile Department Underline Tabs */}
+            <View style={styles.deptUnderlineBar}>
+              {(
+                [
+                  { id: 'All', label: language === 'en' ? 'Shop All' : 'ሁሉም' },
+                  { id: 'Women', label: language === 'en' ? 'Women' : 'ሴቶች' },
+                  { id: 'Men', label: language === 'en' ? 'Men' : 'ወንዶች' },
+                  { id: 'Kids', label: language === 'en' ? 'Kids' : 'ልጆች' },
+                ] as const
+              ).map((dep) => {
+                const active = activeTab === 'shop' && department === dep.id;
+                return (
+                  <TouchableOpacity
+                    key={`top-dep-${dep.id}`}
+                    onPress={() => {
+                      setActiveTab('shop');
+                      setDepartment(dep.id);
+                      setSelectedCategory('All');
+                      setSelectedSubcategory('All');
+                    }}
+                    style={styles.deptUnderlineTab}
+                  >
+                    <Text
+                      style={[
+                        styles.deptUnderlineText,
+                        active && styles.deptUnderlineTextActive,
+                      ]}
+                      numberOfLines={1}
+                    >
+                      {dep.label}
+                    </Text>
+                    {active && <View style={styles.deptUnderlineIndicator} />}
                   </TouchableOpacity>
-                )}
+                );
+              })}
+            </View>
+
+            {/* Discovery Workspace: Search + Camera AI Visual Search + Filters + Trending */}
+            <View style={styles.discoveryWrap}>
+              <View style={styles.searchRow}>
+                <View style={styles.searchBox}>
+                  <BoutiqueSearchIcon color={COLORS.muted} />
+                  <TextInput
+                    value={query}
+                    onChangeText={setQuery}
+                    placeholder={t.search}
+                    placeholderTextColor={COLORS.muted}
+                    style={styles.searchInput}
+                  />
+                  {query.length > 0 && (
+                    <TouchableOpacity onPress={() => setQuery('')} style={styles.clearSearchBtn}>
+                      <Text style={styles.clearSearchText}>×</Text>
+                    </TouchableOpacity>
+                  )}
+                  <TouchableOpacity
+                    style={styles.cameraInlineBtn}
+                    onPress={() => setShowCameraModal(true)}
+                    accessibilityLabel="Camera AI Search"
+                  >
+                    <BoutiqueCameraIcon color={COLORS.white} />
+                  </TouchableOpacity>
+                </View>
+
                 <TouchableOpacity
-                  style={styles.cameraInlineBtn}
-                  onPress={() => setShowCameraModal(true)}
-                  accessibilityLabel="Camera AI Search"
+                  style={[styles.filterTriggerBtn, (showFilters || activeFilterCount > 0) && styles.filterTriggerActive]}
+                  onPress={() => setShowFilters((v) => !v)}
                 >
-                  <Text style={styles.cameraInlineText}>📷</Text>
+                  <Text
+                    style={[
+                      styles.filterTriggerText,
+                      (showFilters || activeFilterCount > 0) && styles.filterTriggerTextActive,
+                    ]}
+                  >
+                    {t.filters}
+                    {activeFilterCount > 0 ? ` (${activeFilterCount})` : ''}
+                  </Text>
                 </TouchableOpacity>
               </View>
 
-              <TouchableOpacity
-                style={[styles.filterTriggerBtn, (showFilters || activeFilterCount > 0) && styles.filterTriggerActive]}
-                onPress={() => setShowFilters((v) => !v)}
+              {/* Trending Quick Searches & Flash Deals Strip */}
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                style={styles.trendingStrip}
+                contentContainerStyle={{ gap: 6, alignItems: 'center' }}
               >
-                <Text
-                  style={[
-                    styles.filterTriggerText,
-                    (showFilters || activeFilterCount > 0) && styles.filterTriggerTextActive,
-                  ]}
+                <TouchableOpacity
+                  onPress={() => setDealsOnly((prev) => !prev)}
+                  style={[styles.flashChipBtn, dealsOnly && styles.flashChipBtnActive]}
                 >
-                  {activeFilterCount > 0 ? `${t.filters} (${activeFilterCount})` : t.filters}
-                </Text>
-              </TouchableOpacity>
+                  <Text style={[styles.flashChipText, dealsOnly && styles.flashChipTextActive]}>
+                    🔥 {language === 'en' ? 'Flash Deals' : 'ቅናሾች'}
+                  </Text>
+                </TouchableOpacity>
+                {['Kemis', 'Coord', 'Pleated', 'Polo', 'Cargo', 'Suit', 'Kids'].map((term) => (
+                  <TouchableOpacity
+                    key={`trend-${term}`}
+                    onPress={() => {
+                      setActiveTab('shop');
+                      setQuery(term);
+                    }}
+                    style={styles.trendingChip}
+                  >
+                    <Text style={styles.trendingChipText}>{term}</Text>
+                  </TouchableOpacity>
+                ))}
+              </ScrollView>
             </View>
 
             {/* Real-Time Search Suggestions Overlay */}
@@ -3999,70 +4494,136 @@ export default function App() {
               </View>
             )}
 
-            {/* Compact Auto-Rotating Promotion Hero Carousel */}
-            {activeTab === 'shop' && !query.trim() && activeFilterCount === 0 && (
-              <View style={[styles.banner, { backgroundColor: COLORS.forest }]}>
-                <View style={styles.bannerEditorialCopy}>
-                  <View style={[styles.promoSlideBadge, { backgroundColor: activeHeroSlide.accentHex }]}>
-                    <Text style={styles.promoSlideBadgeText}>
-                      {language === 'en' ? activeHeroSlide.badgeEn : activeHeroSlide.badgeAm}
-                    </Text>
-                  </View>
-                  <Text style={styles.bannerTitleCompact}>
-                    {language === 'en' ? activeHeroSlide.titleEn : activeHeroSlide.titleAm}
+            {/* Wishlist Header */}
+            {activeTab === 'wishlist' && (
+              <View style={styles.wishlistBanner}>
+                <View>
+                  <Text style={styles.wishlistEyebrow}>{t.wishlist.toUpperCase()}</Text>
+                  <Text style={styles.sectionTitleSerif}>
+                    {language === 'en' ? 'Saved Pieces' : 'የተመረጡ ምርቶች'} ({favorites.length})
                   </Text>
-                  <Text style={styles.bannerTextCompact}>
-                    {language === 'en' ? activeHeroSlide.subtitleEn : activeHeroSlide.subtitleAm}
-                  </Text>
-                  <View style={styles.bannerButtonsRowHorizontal}>
-                    <TouchableOpacity
-                      style={[styles.bannerButton, { flex: 1 }]}
-                      onPress={() => {
-                        setDepartment(activeHeroSlide.department);
-                        setSelectedCategory('All');
-                        setSelectedSubcategory('All');
-                      }}
-                    >
-                      <Text style={styles.bannerButtonText} numberOfLines={1}>
-                        {language === 'en' ? activeHeroSlide.ctaEn : activeHeroSlide.ctaAm} →
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.bannerSecondaryButtonHorizontal}
-                      onPress={() => {
-                        setDepartment('All');
-                        setSelectedCategory('All');
-                      }}
-                    >
-                      <Text style={styles.bannerSecondaryText} numberOfLines={1}>
-                        {t.all}
-                      </Text>
-                    </TouchableOpacity>
-                  </View>
                 </View>
-                <Image
-                  source={activeHeroSlide.image}
-                  style={styles.bannerHeroCompactImage}
-                  resizeMode="cover"
-                />
-                <View style={styles.heroDotsRow}>
-                  {HERO_PROMO_SLIDES.map((sl, idx) => (
-                    <TouchableOpacity
-                      key={sl.id}
-                      onPress={() => setHeroSlideIndex(idx)}
-                      style={[
-                        styles.heroDot,
-                        heroSlideIndex % HERO_PROMO_SLIDES.length === idx && styles.heroDotActive,
-                      ]}
-                    />
-                  ))}
-                </View>
+                <TouchableOpacity
+                  style={styles.wishlistBackBtn}
+                  onPress={() => setActiveTab('shop')}
+                >
+                  <Text style={styles.wishlistBackText}>{t.backToShop}</Text>
+                </TouchableOpacity>
               </View>
             )}
+
+            {/* Full-Bleed Editorial Hero Carousel + 4-Tile Boutique Service Strip */}
+            {activeTab === 'shop' &&
+              !query.trim() &&
+              department === 'All' &&
+              selectedCategory === 'All' &&
+              !dealsOnly && (
+                <View style={styles.heroSection}>
+                  <View style={styles.banner}>
+                    <Image
+                      source={activeHeroSlide.image}
+                      style={[StyleSheet.absoluteFill, { width: '100%', height: '100%' }]}
+                      resizeMode="cover"
+                    />
+                    <View style={styles.heroScrimOverlay} />
+                    <View style={styles.heroOverlayContent}>
+                      <View>
+                        <View style={styles.promoSlideBadge}>
+                          <Text style={styles.promoSlideBadgeText}>
+                            {language === 'en' ? activeHeroSlide.badgeEn : activeHeroSlide.badgeAm}
+                          </Text>
+                        </View>
+                        <Text style={styles.bannerTitleCompact}>
+                          {language === 'en' ? activeHeroSlide.titleEn : activeHeroSlide.titleAm}
+                        </Text>
+                        <Text style={styles.bannerTextCompact} numberOfLines={2}>
+                          {language === 'en' ? activeHeroSlide.subtitleEn : activeHeroSlide.subtitleAm}
+                        </Text>
+                        <TouchableOpacity
+                          style={styles.heroWhiteCtaBtn}
+                          onPress={() => {
+                            setDepartment(activeHeroSlide.department);
+                            setSelectedCategory('All');
+                            setSelectedSubcategory('All');
+                          }}
+                        >
+                          <Text style={styles.heroWhiteCtaText}>
+                            {(language === 'en' ? activeHeroSlide.ctaEn : activeHeroSlide.ctaAm).toUpperCase()} →
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+
+                      <View style={styles.heroBottomNav}>
+                        <View style={styles.heroBarsRow}>
+                          {HERO_PROMO_SLIDES.map((sl, idx) => (
+                            <TouchableOpacity
+                              key={sl.id}
+                              onPress={() => setHeroSlideIndex(idx)}
+                              style={[
+                                styles.heroBar,
+                                heroSlideIndex % HERO_PROMO_SLIDES.length === idx && styles.heroBarActive,
+                              ]}
+                            />
+                          ))}
+                        </View>
+                        <View style={{ flexDirection: 'row', gap: 6 }}>
+                          <TouchableOpacity
+                            style={styles.heroArrowBtn}
+                            onPress={() =>
+                              setHeroSlideIndex(
+                                (prev) => (prev - 1 + HERO_PROMO_SLIDES.length) % HERO_PROMO_SLIDES.length,
+                              )
+                            }
+                          >
+                            <Text style={styles.heroArrowText}>‹</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.heroArrowBtn}
+                            onPress={() =>
+                              setHeroSlideIndex((prev) => (prev + 1) % HERO_PROMO_SLIDES.length)
+                            }
+                          >
+                            <Text style={styles.heroArrowText}>›</Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    </View>
+                  </View>
+
+                  {/* 4-Column Ethiopian Boutique Service Strip (2x2 on mobile) */}
+                  <View style={styles.serviceGrid}>
+                    <View style={[styles.serviceCell, styles.serviceCellBorderRight, styles.serviceCellBorderBottom]}>
+                      <Text style={styles.serviceTitle}>
+                        {language === 'en' ? 'Same-Day Addis' : 'ፈጣን ማድረስ'}
+                      </Text>
+                      <Text style={styles.serviceSub}>Mela & Bike Courier</Text>
+                    </View>
+                    <View style={[styles.serviceCell, styles.serviceCellBorderBottom]}>
+                      <Text style={[styles.serviceTitle, { color: COLORS.crimson }]}>
+                        {language === 'en' ? 'Free Delivery 5k+' : 'ከ5,000 በላይ ነጻ'}
+                      </Text>
+                      <Text style={styles.serviceSub}>Code BELIKA10 · 10% Off</Text>
+                    </View>
+                    <View style={[styles.serviceCell, styles.serviceCellBorderRight]}>
+                      <Text style={styles.serviceTitle}>
+                        {language === 'en' ? '7-Day Exchange' : 'የ7 ቀን መቀየሪያ'}
+                      </Text>
+                      <Text style={styles.serviceSub}>Bole · Olympia · Meg.</Text>
+                    </View>
+                    <View style={styles.serviceCell}>
+                      <Text style={styles.serviceTitle}>Telebirr · CBE · COD</Text>
+                      <Text style={styles.serviceSub}>
+                        {language === 'en' ? 'Pay your preferred way' : 'በመረጡት መንገድ ይክፈሉ'}
+                      </Text>
+                    </View>
+                  </View>
+                </View>
+              )}
 
             {/* Department-Specific Store Directory Card (when Belika Man / Women / Kids selected) */}
             {activeTab === 'shop' && activeBranchInfo && (
               <View style={styles.branchDirCard}>
+                <Text style={styles.wishlistEyebrow}>{departmentLabel(department).toUpperCase()}</Text>
                 <Text style={styles.branchDirEyebrow}>
                   {language === 'en' ? activeBranchInfo.title : activeBranchInfo.titleAm}
                 </Text>
@@ -4101,7 +4662,13 @@ export default function App() {
                     <Text style={styles.branchActionText}>🎵 TikTok</Text>
                   </TouchableOpacity>
                   <TouchableOpacity
-                    style={[styles.branchActionBtn, { backgroundColor: COLORS.forest }]}
+                    style={styles.branchActionBtn}
+                    onPress={() => void openExternalUrl(INSTAGRAM_URL, 'Instagram')}
+                  >
+                    <Text style={styles.branchActionText}>📸 Instagram</Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={[styles.branchActionBtn, { backgroundColor: COLORS.ink, borderColor: COLORS.ink }]}
                     onPress={() => {
                       setSupportFeedback(null);
                       setShowSupportModal(true);
@@ -4115,24 +4682,23 @@ export default function App() {
               </View>
             )}
 
-            {/* Circular Category Rail (matches web preview order: Hero -> Categories -> Flash Drops -> Feed) */}
+            {/* Visual Category Story Strip (Real Studio Garment Photos) */}
             {activeTab === 'shop' && (
               <View style={styles.categoryWrap}>
-
                 <View style={styles.listHeading}>
-                  <Text style={styles.sectionTitle}>
-                    {t.categories} ({visibleCategories.length})
+                  <Text style={styles.categoryHeadingCaps}>
+                    {t.categories.toUpperCase()} ({visibleCategories.length})
                   </Text>
-                  {isStaffUser && (
-                    <TouchableOpacity
-                      onPress={() => {
-                        setStaffSection('categories');
-                        setShowStaff(true);
-                      }}
-                    >
-                      <Text style={styles.manageCatsLink}>+ {t.categories}</Text>
-                    </TouchableOpacity>
-                  )}
+                  <TouchableOpacity
+                    onPress={() => {
+                      setDrawerBrowseDep(department);
+                      setShowCategoryDrawer(true);
+                    }}
+                  >
+                    <Text style={styles.manageCatsLink}>
+                      {language === 'en' ? 'Browse All ›' : 'ሁሉንም እይ ›'}
+                    </Text>
+                  </TouchableOpacity>
                 </View>
                 <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.circularCatRow}>
                   <TouchableOpacity
@@ -4148,14 +4714,9 @@ export default function App() {
                         selectedCategory === 'All' && styles.circularCatBubbleActive,
                       ]}
                     >
-                      <Text
-                        style={[
-                          styles.circularAllText,
-                          selectedCategory === 'All' && styles.circularAllTextActive,
-                        ]}
-                      >
-                        ALL
-                      </Text>
+                      <BoutiqueCategoriesIcon
+                        color={selectedCategory === 'All' ? COLORS.white : COLORS.ink}
+                      />
                     </View>
                     <Text
                       numberOfLines={1}
@@ -4164,12 +4725,13 @@ export default function App() {
                         selectedCategory === 'All' && styles.circularCatLabelActive,
                       ]}
                     >
-                      {t.allCategories}
+                      {language === 'en' ? 'All Styles' : 'ሁሉም'}
                     </Text>
                   </TouchableOpacity>
 
                   {visibleCategories.map((cat) => {
                     const isActive = selectedCategory === cat.name;
+                    const thumb = CATEGORY_THUMBNAILS[cat.name];
                     return (
                       <TouchableOpacity
                         key={cat.id}
@@ -4182,11 +4744,20 @@ export default function App() {
                         <View
                           style={[
                             styles.circularCatBubble,
-                            isActive && styles.circularCatBubbleActive,
-                            isActive && { backgroundColor: cat.accentColor || COLORS.forest },
+                            isActive && styles.circularCatBubbleActivePhoto,
                           ]}
                         >
-                          <Text style={styles.circularCatEmoji}>{categoryIcon(cat)}</Text>
+                          {thumb ? (
+                            <Image
+                              source={thumb}
+                              style={styles.circularCatPhoto}
+                              resizeMode="cover"
+                            />
+                          ) : (
+                            <Text style={styles.circularAllText}>
+                              {cat.name.slice(0, 2).toUpperCase()}
+                            </Text>
+                          )}
                         </View>
                         <Text
                           numberOfLines={1}
@@ -4237,101 +4808,115 @@ export default function App() {
               </View>
             )}
 
-            {/* Flash Drops 2x2 Grid (matches web preview) */}
+            {/* Flash Drops Carousel with Live Countdown */}
             {activeTab === 'shop' &&
               !query.trim() &&
               department === 'All' &&
               selectedCategory === 'All' &&
-              flashDrops.length > 0 && (
-                <View style={styles.featuredStrip}>
-                  <View style={styles.listHeading}>
-                    <Text style={styles.sectionTitleSerif}>✨ {t.flashDrops}</Text>
-                    <Text style={styles.countText}>ETB Deals</Text>
-                  </View>
-                  <View style={styles.grid}>
-                    {flashDrops.map((item) => {
-                      const discountPct =
-                        item.compareAtPrice && item.compareAtPrice > item.price
-                          ? Math.round(
-                              ((item.compareAtPrice - item.price) / item.compareAtPrice) * 100,
-                            )
-                          : null;
-                      return (
-                        <TouchableOpacity
-                          key={`flash-${item.id}`}
-                          style={styles.flashGridCard}
-                          onPress={() => openProductDetails(item)}
-                        >
-                          <View style={styles.flashPhotoWrap}>
-                            {item.images?.[0] ? (
-                              <Image
-                                source={resolveImageSource(item.images[0], apiBaseUrl)}
-                                style={styles.flashGridImage}
-                                resizeMode="cover"
-                              />
-                            ) : (
-                              <View style={[styles.flashGridImage, { alignItems: 'center', justifyContent: 'center' }]}>
-                                <Text style={styles.placardMonogram}>{monogramFor(item.name)}</Text>
-                              </View>
-                            )}
-                            {discountPct ? (
-                              <View style={[styles.badgeTag, { backgroundColor: COLORS.terracotta }]}>
-                                <Text style={styles.badgeTagText}>-{discountPct}%</Text>
-                              </View>
-                            ) : null}
-                          </View>
-                          <View style={{ padding: 10 }}>
-                            <Text style={styles.featuredName} numberOfLines={1}>
-                              {language === 'en' ? item.name : item.nameAm}
-                            </Text>
-                            <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, marginTop: 3 }}>
-                              <Text style={styles.featuredPrice}>
-                                ETB {item.price.toLocaleString('en-US')}
-                              </Text>
-                              {item.compareAtPrice ? (
-                                <Text style={styles.strikePrice}>
-                                  {item.compareAtPrice.toLocaleString('en-US')}
-                                </Text>
-                              ) : null}
-                            </View>
-                          </View>
-                        </TouchableOpacity>
-                      );
-                    })}
-                  </View>
-                </View>
-              )}
-
-            {/* Curated Boutique Feed Header + Shop Switcher Card */}
-            <View style={{ marginBottom: 12 }}>
-              <Text style={styles.sectionTitleSerif}>
-                {activeTab === 'wishlist' ? t.wishlist : t.featured}
-              </Text>
-              <Text style={styles.feedSubtitle}>
-                {results.length} {language === 'en' ? 'items' : 'ዕቃዎች'} · {t.demo}
-              </Text>
-
-              {activeTab === 'shop' && (
-                <View style={styles.shopBarCard}>
-                  {(['All', 'Men', 'Women', 'Kids'] as Department[]).map((shop) => {
-                    const active = department === shop;
-                    return (
-                      <TouchableOpacity
-                        key={`shop-bar-${shop}`}
-                        onPress={() => {
-                          setDepartment(shop);
-                          setSelectedCategory('All');
-                          setSelectedSubcategory('All');
-                        }}
-                        style={[styles.shopBarPill, active && styles.shopBarPillActive]}
-                      >
-                        <Text style={[styles.shopBarPillText, active && styles.shopBarPillTextActive]}>
-                          {departmentLabel(shop)}
+              !dealsOnly &&
+              flashDrops.length > 0 && (() => {
+                const hrs = Math.floor(flashSecsLeft / 3600);
+                const mins = Math.floor((flashSecsLeft % 3600) / 60);
+                const secs = flashSecsLeft % 60;
+                const pad2 = (n: number) => String(n).padStart(2, '0');
+                return (
+                  <View style={styles.flashSectionBox}>
+                    <View style={styles.flashHeadRow}>
+                      <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                        <Text style={styles.sectionTitleSerif}>{t.flashDrops}</Text>
+                        <View style={styles.countdownBadge}>
+                          <Text style={styles.countdownText}>
+                            {pad2(hrs)}:{pad2(mins)}:{pad2(secs)}
+                          </Text>
+                        </View>
+                      </View>
+                      <TouchableOpacity onPress={() => setDealsOnly(true)}>
+                        <Text style={styles.manageCatsLink}>
+                          {language === 'en' ? 'View all →' : 'ሁሉንም እይ →'}
                         </Text>
                       </TouchableOpacity>
-                    );
-                  })}
-                </View>
+                    </View>
+                    <ScrollView
+                      horizontal
+                      showsHorizontalScrollIndicator={false}
+                      contentContainerStyle={{ gap: 10 }}
+                    >
+                      {flashDrops.map((item) => {
+                        const discountPct =
+                          item.compareAtPrice && item.compareAtPrice > item.price
+                            ? Math.round(
+                                ((item.compareAtPrice - item.price) / item.compareAtPrice) * 100,
+                              )
+                            : null;
+                        return (
+                          <TouchableOpacity
+                            key={`flash-${item.id}`}
+                            style={styles.flashRailCard}
+                            onPress={() => openProductDetails(item)}
+                          >
+                            <View style={styles.flashRailPhotoWrap}>
+                              {item.images?.[0] ? (
+                                <Image
+                                  source={resolveImageSource(item.images[0], apiBaseUrl)}
+                                  style={styles.flashGridImage}
+                                  resizeMode="cover"
+                                />
+                              ) : (
+                                <View style={[styles.flashGridImage, { alignItems: 'center', justifyContent: 'center' }]}>
+                                  <Text style={styles.placardMonogram}>{monogramFor(item.name)}</Text>
+                                </View>
+                              )}
+                              {discountPct ? (
+                                <View style={styles.crimsonBadgeTag}>
+                                  <Text style={styles.badgeTagText}>-{discountPct}%</Text>
+                                </View>
+                              ) : null}
+                            </View>
+                            <View style={{ padding: 9 }}>
+                              <Text style={styles.featuredName} numberOfLines={1}>
+                                {language === 'en' ? item.name : item.nameAm}
+                              </Text>
+                              <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, marginTop: 3 }}>
+                                <Text style={[styles.featuredPrice, { color: COLORS.crimson }]}>
+                                  ETB {item.price.toLocaleString('en-US')}
+                                </Text>
+                                {item.compareAtPrice ? (
+                                  <Text style={styles.strikePrice}>
+                                    {item.compareAtPrice.toLocaleString('en-US')}
+                                  </Text>
+                                ) : null}
+                              </View>
+                            </View>
+                          </TouchableOpacity>
+                        );
+                      })}
+                    </ScrollView>
+                  </View>
+                );
+              })()}
+
+            {/* Curated Boutique Feed Header */}
+            <View style={styles.feedHeadingRow}>
+              <View>
+                <Text style={styles.sectionTitleSerif}>
+                  {activeTab === 'wishlist'
+                    ? t.wishlist
+                    : dealsOnly
+                      ? language === 'en'
+                        ? 'Flash Deals'
+                        : 'ቅናሾች'
+                      : selectedCategory !== 'All'
+                        ? selectedCategory
+                        : t.featured}
+                </Text>
+                <Text style={styles.feedSubtitle}>
+                  {results.length} {language === 'en' ? 'styles' : 'ቅጦች'} · {t.demo}
+                </Text>
+              </View>
+              {activeFilterCount > 0 && (
+                <TouchableOpacity onPress={resetFilters} style={styles.clearInlineBtn}>
+                  <Text style={styles.clearInlineText}>{t.clearFilters}</Text>
+                </TouchableOpacity>
               )}
             </View>
 
@@ -4363,14 +4948,15 @@ export default function App() {
                     product.compareAtPrice && product.compareAtPrice > product.price
                       ? Math.round(((product.compareAtPrice - product.price) / product.compareAtPrice) * 100)
                       : null;
-                    const previewColor = cardPreviewColors[product.id];
-                    const previewIdx = previewColor
-                      ? resolveImageIndexForColor(product, previewColor)
-                      : 0;
-                    const displayImg = product.images?.[previewIdx] ?? product.images?.[0];
-                    return (
+                  const totalStock = (product.variants ?? []).reduce((sum, v) => sum + v.stock, 0);
+                  const previewColor = cardPreviewColors[product.id];
+                  const previewIdx = previewColor
+                    ? resolveImageIndexForColor(product, previewColor)
+                    : 0;
+                  const displayImg = product.images?.[previewIdx] ?? product.images?.[0];
+                  return (
                     <View key={product.id} style={styles.card}>
-                      <View style={[styles.productPhoto, { backgroundColor: product.tint }]}>
+                      <View style={styles.productPhoto}>
                         <TouchableOpacity
                           activeOpacity={0.85}
                           style={styles.photoTapArea}
@@ -4379,7 +4965,7 @@ export default function App() {
                           {hasRealPhoto && displayImg ? (
                             <Image
                               source={resolveImageSource(displayImg, apiBaseUrl)}
-                              style={styles.productRealPhoto}
+                              style={[styles.productRealPhoto, totalStock <= 0 && { opacity: 0.7 }]}
                               resizeMode="cover"
                             />
                           ) : (
@@ -4397,14 +4983,19 @@ export default function App() {
                             </View>
                           )}
                         </TouchableOpacity>
-                        {product.badge ? (
+                        {totalStock <= 0 ? (
+                          <View style={styles.badgeTag}>
+                            <Text style={styles.badgeTagText}>
+                              {language === 'en' ? 'SOLD OUT' : 'አልቋል'}
+                            </Text>
+                          </View>
+                        ) : discountPct ? (
+                          <View style={[styles.badgeTag, { backgroundColor: COLORS.crimson }]}>
+                            <Text style={styles.badgeTagText}>-{discountPct}%</Text>
+                          </View>
+                        ) : product.badge ? (
                           <View style={styles.badgeTag}>
                             <Text style={styles.badgeTagText}>{product.badge}</Text>
-                          </View>
-                        ) : null}
-                        {discountPct ? (
-                          <View style={[styles.badgeTagBottom, { backgroundColor: COLORS.terracotta }]}>
-                            <Text style={styles.badgeTagText}>-{discountPct}%</Text>
                           </View>
                         ) : null}
                         <TouchableOpacity
@@ -4419,13 +5010,12 @@ export default function App() {
 
                       <View style={styles.cardMetaTopRow}>
                         <Text style={styles.cardMetaSource} numberOfLines={1}>
-                          {product.brand || departmentLabel(product.department)}
+                          {product.category}
                         </Text>
                         {product.rating ? (
                           <Text style={styles.ratingMini} numberOfLines={1}>
                             <Text style={{ color: COLORS.gold }}>★ </Text>
                             {product.rating}
-                            {product.soldCount ? ` · ${product.soldCount} sold` : ''}
                           </Text>
                         ) : null}
                       </View>
@@ -4452,7 +5042,7 @@ export default function App() {
                                 style={[
                                   styles.cardSwatchDot,
                                   { backgroundColor: sw.hex },
-                                  activeSw && { borderColor: COLORS.terracotta, borderWidth: 2 },
+                                  activeSw && { borderColor: COLORS.ink, borderWidth: 1.8 },
                                 ]}
                               />
                             );
@@ -4464,8 +5054,8 @@ export default function App() {
                       </View>
 
                       <View style={styles.cardBottom}>
-                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 6, flexWrap: 'wrap' }}>
-                          <Text style={styles.price}>
+                        <View style={{ flexDirection: 'row', alignItems: 'baseline', gap: 5, flexWrap: 'wrap' }}>
+                          <Text style={[styles.price, discountPct ? { color: COLORS.crimson } : null]}>
                             ETB {product.price.toLocaleString('en-US')}
                           </Text>
                           {product.compareAtPrice && product.compareAtPrice > product.price ? (
@@ -4479,35 +5069,46 @@ export default function App() {
                       <View style={styles.cardActionsRow}>
                         <TouchableOpacity
                           style={[
-                            styles.cardComparePill,
+                            styles.cardCompareSquare,
                             compareIds.includes(product.id) && styles.cardComparePillActive,
                           ]}
                           onPress={() => toggleCompare(product.id)}
+                          accessibilityLabel="Compare item"
                         >
                           <Text
                             style={[
                               styles.cardComparePillText,
                               compareIds.includes(product.id) && styles.cardComparePillTextActive,
                             ]}
-                            numberOfLines={1}
                           >
-                            ⚖️ {language === 'en' ? 'Compare' : 'አወዳድር'}
+                            ⚖
                           </Text>
                         </TouchableOpacity>
-                        <TouchableOpacity
-                          style={styles.cardQuickAddPill}
-                          onPress={() => {
-                            const sizes = sizeOptions(product);
-                            const colors = colorOptions(product, sizes[0]);
-                            setSelectedSize(sizes[0] ?? null);
-                            setSelectedColor(colors[0] ?? null);
-                            setQuickAddProduct(product);
-                          }}
-                        >
-                          <Text style={styles.cardQuickAddPillText} numberOfLines={1}>
-                            + {language === 'en' ? 'Quick Add' : 'ጨምር'}
-                          </Text>
-                        </TouchableOpacity>
+                        {totalStock <= 0 ? (
+                          <TouchableOpacity
+                            style={styles.cardNotifyPill}
+                            onPress={() => openProductDetails(product)}
+                          >
+                            <Text style={styles.cardNotifyPillText} numberOfLines={1}>
+                              {language === 'en' ? 'Notify Me' : 'አሳውቁኝ'}
+                            </Text>
+                          </TouchableOpacity>
+                        ) : (
+                          <TouchableOpacity
+                            style={styles.cardQuickAddPill}
+                            onPress={() => {
+                              const sizes = sizeOptions(product);
+                              const colors = colorOptions(product, sizes[0]);
+                              setSelectedSize(sizes[0] ?? null);
+                              setSelectedColor(colors[0] ?? null);
+                              setQuickAddProduct(product);
+                            }}
+                          >
+                            <Text style={styles.cardQuickAddPillText} numberOfLines={1}>
+                              {language === 'en' ? 'Quick Add' : 'ጨምር'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
                       </View>
                     </View>
                   );
@@ -4549,85 +5150,268 @@ export default function App() {
               </View>
             )}
 
-            {/* Boutique Footer Card (matches web preview) */}
-            <View style={styles.footerCard}>
-              <Text style={styles.footerTitle}>Belika Online Store</Text>
-              <Text style={styles.footerCopy}>
-                Bole Medhanialem, Addis Ababa, Ethiopia · Mon–Sat 9:00 AM – 8:00 PM
-              </Text>
-              <Text style={styles.footerSub}>
-                7-day size exchange · Telebirr, CBE Birr & Cash on Delivery
-              </Text>
-
-              <Text style={styles.footerSectionLabel}>{t.departments.toUpperCase()}</Text>
-              <View style={styles.footerChipsRow}>
-                {(['Women', 'Men', 'Kids'] as Department[]).map((dep) => (
-                  <TouchableOpacity
-                    key={`foot-${dep}`}
-                    style={styles.footerChip}
-                    onPress={() => {
-                      setDepartment(dep);
-                      setSelectedCategory('All');
-                      setSelectedSubcategory('All');
-                      mainScrollRef.current?.scrollTo({ y: 0, animated: true });
-                    }}
-                  >
-                    <Text style={styles.footerChipText}>{departmentLabel(dep)}</Text>
-                  </TouchableOpacity>
-                ))}
+            {/* Customer Restock Waitlist Alerts (inside Wishlist tab) */}
+            {activeTab === 'wishlist' && waitlistEntries.length > 0 && (
+              <View style={styles.featuredStrip}>
+                <Text style={styles.sectionTitle}>
+                  {language === 'en' ? 'My Stock Alerts' : 'የክምችት ማሳወቂያዎች'} ({waitlistEntries.length})
+                </Text>
+                {waitlistEntries.slice(0, 8).map((wl) => {
+                  const wlProd = products.find((p) => p.id === wl.productId);
+                  return (
+                    <View key={wl.id} style={styles.staffCard}>
+                      <View style={styles.filterPanelHead}>
+                        <Text style={styles.staffCardTitle} numberOfLines={1}>
+                          {wl.productName} · {wl.size}/{wl.color}
+                        </Text>
+                        <Text
+                          style={{
+                            fontSize: 10.5,
+                            fontWeight: '800',
+                            color: wl.status === 'notified' ? COLORS.crimson : COLORS.muted,
+                          }}
+                        >
+                          {wl.status === 'notified' ? 'RESTOCKED' : 'WAITING'}
+                        </Text>
+                      </View>
+                      <Text style={styles.staffMeta}>{wl.phone || wl.email}</Text>
+                      <View style={[styles.staffActions, { marginTop: 6 }]}>
+                        {wlProd && (
+                          <TouchableOpacity
+                            style={styles.primarySmallButton}
+                            onPress={() => openProductDetails(wlProd)}
+                          >
+                            <Text style={styles.primarySmallButtonText}>
+                              {language === 'en' ? 'View Item' : 'እቃውን እይ'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          style={styles.secondarySmallButton}
+                          onPress={() => void removeWaitlistEntry(wl.id)}
+                        >
+                          <Text style={styles.secondarySmallButtonText}>{t.remove}</Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  );
+                })}
               </View>
+            )}
 
-              <Text style={styles.footerSectionLabel}>
-                {language === 'en' ? 'SUPPORT & CHANNELS' : 'ድጋፍ እና መገናኛ'}
-              </Text>
-              <View style={styles.footerChipsRow}>
-                <TouchableOpacity
-                  style={styles.footerChip}
-                  onPress={() => {
-                    setSupportFeedback(null);
-                    setShowSupportModal(true);
-                  }}
-                >
-                  <Text style={styles.footerChipText}>
-                    💬 {language === 'en' ? 'Customer Support' : 'የደንበኞች ድጋፍ'}
+            {/* Editorial Dark Footer Card (Full Web Social Media & Client Services Parity) */}
+            {(() => {
+              const footDept: BranchDepartment = department === 'All' ? 'Women' : department;
+              const footBranch = branches[footDept];
+              const tiktokHandle =
+                footDept === 'Men'
+                  ? '@belika.man'
+                  : footDept === 'Kids'
+                    ? '@belika.kids'
+                    : '@belika.women';
+              return (
+                <View style={styles.footerCard}>
+                  <Text style={styles.footerTitle}>BELIKA ONLINE STORE</Text>
+                  <Text style={styles.footerCopy}>
+                    Bole Medhanialem, Addis Ababa, Ethiopia · Mon–Sat 9:00 AM – 8:00 PM
                   </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.footerChip}
-                  onPress={() => void openExternalUrl(branches.Women.telegramChannel, 'Telegram')}
-                >
-                  <Text style={styles.footerChipText}>✈️ Telegram</Text>
-                </TouchableOpacity>
-                {isStaffUser ? (
+                  <Text style={styles.footerSub}>
+                    7-day size exchange · Telebirr, CBE Birr & Cash on Delivery
+                  </Text>
+
+                  <View style={[styles.footerChipsRow, { marginBottom: 14 }]}>
+                    <TouchableOpacity
+                      style={styles.footerChip}
+                      onPress={() => void openExternalUrl(footBranch.mapsUrl, 'Addis Boutiques')}
+                    >
+                      <Text style={styles.footerChipText}>
+                        📍 {language === 'en' ? 'Addis Boutiques (Maps)' : 'የአዲስ አበባ መደብሮች'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+
+                  <Text style={styles.footerSectionLabel}>{t.departments.toUpperCase()}</Text>
+                  <View style={styles.footerChipsRow}>
+                    {(['Women', 'Men', 'Kids'] as BranchDepartment[]).map((dep) => (
+                      <TouchableOpacity
+                        key={`foot-${dep}`}
+                        style={styles.footerChip}
+                        onPress={() => {
+                          setDepartment(dep);
+                          setSelectedCategory('All');
+                          setSelectedSubcategory('All');
+                          mainScrollRef.current?.scrollTo({ y: 0, animated: true });
+                        }}
+                      >
+                        <Text style={styles.footerChipText}>{departmentLabel(dep)}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  <Text style={styles.footerSectionLabel}>
+                    {language === 'en' ? 'SOCIAL MEDIA' : 'ማህበራዊ ሚዲያ'}
+                  </Text>
+                  <Text style={[styles.footerSub, { marginBottom: 10 }]}>
+                    {language === 'en'
+                      ? 'Daily drops, restock alerts & styling reels.'
+                      : 'አዳዲስ ምርቶችን እና የፋሽን ቪዲዮዎችን በየቀኑ ይከታተሉ።'}
+                  </Text>
+
                   <TouchableOpacity
-                    style={styles.footerStaffBtn}
-                    onPress={() => setShowStaff(true)}
+                    style={styles.footerSocialCard}
+                    onPress={() => void openExternalUrl(footBranch.telegramChannel, 'Telegram')}
                   >
-                    <Text style={styles.footerStaffBtnText}>
-                      {language === 'en' ? 'Merchant Studio' : 'የነጋዴ ክፍል'}
-                    </Text>
+                    <View style={styles.footerSocialLeft}>
+                      <View style={styles.footerSocialIconBox}>
+                        <Text style={{ color: COLORS.white, fontSize: 13 }}>✈️</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.footerSocialTitle}>Telegram</Text>
+                        <Text style={styles.footerSocialSub}>
+                          {language === 'en'
+                            ? `${footDept} channel & restocks`
+                            : 'አዳዲስ ዕቃዎች በቴሌግራም'}
+                        </Text>
+                      </View>
+                    </View>
+                    <Text style={styles.footerSocialArrow}>↗</Text>
                   </TouchableOpacity>
-                ) : (
+
                   <TouchableOpacity
-                    style={styles.footerChip}
-                    onPress={() => {
-                      setAuthError(null);
-                      setShowAuthModal(true);
-                    }}
+                    style={styles.footerSocialCard}
+                    onPress={() => void openExternalUrl(footBranch.tiktokUrl, 'TikTok')}
                   >
-                    <Text style={styles.footerChipText}>
-                      👤 {currentUser ? currentUser.name : language === 'en' ? 'Account / Sign In' : 'መለያ / ግባ'}
-                    </Text>
+                    <View style={styles.footerSocialLeft}>
+                      <View style={styles.footerSocialIconBox}>
+                        <Text style={{ color: COLORS.white, fontSize: 13 }}>🎵</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.footerSocialTitle}>TikTok</Text>
+                        <Text style={styles.footerSocialSub}>{tiktokHandle}</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.footerSocialArrow}>↗</Text>
                   </TouchableOpacity>
-                )}
-              </View>
-            </View>
+
+                  <TouchableOpacity
+                    style={styles.footerSocialCard}
+                    onPress={() => void openExternalUrl(INSTAGRAM_URL, 'Instagram')}
+                  >
+                    <View style={styles.footerSocialLeft}>
+                      <View style={styles.footerSocialIconBox}>
+                        <Text style={{ color: COLORS.white, fontSize: 13 }}>📸</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.footerSocialTitle}>Instagram</Text>
+                        <Text style={styles.footerSocialSub}>@belika.store</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.footerSocialArrow}>↗</Text>
+                  </TouchableOpacity>
+
+                  <View style={styles.footerQuickLinksRow}>
+                    <Text style={styles.footerQuickLabel}>
+                      {language === 'en' ? 'Telegram:' : 'ቴሌግራም:'}
+                    </Text>
+                    {(['Women', 'Men', 'Kids'] as BranchDepartment[]).map((dep) => (
+                      <TouchableOpacity
+                        key={`foot-tg-${dep}`}
+                        onPress={() => void openExternalUrl(branches[dep].telegramChannel, `${dep} Telegram`)}
+                      >
+                        <Text style={styles.footerQuickLinkText}>{departmentLabel(dep)}</Text>
+                      </TouchableOpacity>
+                    ))}
+                  </View>
+
+                  <Text style={styles.footerSectionLabel}>
+                    {language === 'en' ? 'CLIENT SERVICES' : 'አገልግሎቶች'}
+                  </Text>
+                  <View style={styles.footerChipsRow}>
+                    <TouchableOpacity
+                      style={styles.footerChip}
+                      onPress={() => {
+                        setSupportFeedback(null);
+                        setShowSupportModal(true);
+                      }}
+                    >
+                      <Text style={styles.footerChipText}>
+                        💬 {language === 'en' ? 'Customer Support' : 'የደንበኞች ድጋፍ'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.footerChip}
+                      onPress={() => {
+                        setTrackLookupResult(null);
+                        setTrackLookupError(null);
+                        setShowTrackLookupModal(true);
+                      }}
+                    >
+                      <Text style={styles.footerChipText}>
+                        📦 {language === 'en' ? 'Track Order' : 'ትዕዛዝ ተከታተል'}
+                      </Text>
+                    </TouchableOpacity>
+                    {isStaffUser ? (
+                      <TouchableOpacity
+                        style={styles.footerStaffBtn}
+                        onPress={() => setShowStaff(true)}
+                      >
+                        <Text style={styles.footerStaffBtnText}>
+                          {language === 'en' ? 'Merchant Studio' : 'የነጋዴ ክፍል'}
+                        </Text>
+                      </TouchableOpacity>
+                    ) : (
+                      <TouchableOpacity
+                        style={styles.footerChip}
+                        onPress={() => {
+                          setAuthError(null);
+                          setShowAuthModal(true);
+                        }}
+                      >
+                        <Text style={styles.footerChipText}>
+                          {currentUser ? currentUser.name : language === 'en' ? 'Account / Sign In' : 'መለያ / ግባ'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+
+                  <View style={styles.footerBottomBar}>
+                    <Text style={styles.footerBottomCopy}>
+                      © {new Date().getFullYear()} Belika Online Store · Addis Ababa
+                    </Text>
+                    <View style={{ flexDirection: 'row', gap: 12 }}>
+                      <TouchableOpacity onPress={() => void openExternalUrl(footBranch.telegramChannel, 'Telegram')}>
+                        <Text style={styles.footerBottomLink}>Telegram</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => void openExternalUrl(footBranch.tiktokUrl, 'TikTok')}>
+                        <Text style={styles.footerBottomLink}>TikTok</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity onPress={() => void openExternalUrl(INSTAGRAM_URL, 'Instagram')}>
+                        <Text style={styles.footerBottomLink}>Instagram</Text>
+                      </TouchableOpacity>
+                    </View>
+                  </View>
+                </View>
+              );
+            })()}
 
             <Text style={styles.demoNote}>{t.demo}</Text>
           </ScrollView>
         ) : (
           /* Cart Tab View + Local Order History */
           <View style={styles.cartTabContainer}>
+            <View style={styles.cartSubHeader}>
+              <TouchableOpacity
+                style={styles.staffBackLink}
+                onPress={() => setActiveTab('shop')}
+              >
+                <Text style={styles.staffBackLinkText}>
+                  ← {t.backToShop}
+                </Text>
+              </TouchableOpacity>
+              <Text style={styles.cartHeaderCount}>
+                {cartCount} {language === 'en' ? 'items' : 'ዕቃዎች'}
+              </Text>
+            </View>
             {cartItems.length === 0 ? (
               <ScrollView contentContainerStyle={styles.cartContent}>
                 <View style={styles.emptyCartBox}>
@@ -4823,7 +5607,7 @@ export default function App() {
 
         {/* Floating Compare Tray */}
         {compareIds.length > 0 && activeTab !== 'cart' && (
-          <View style={styles.compareTray}>
+          <View style={[styles.compareTray, cartCount > 0 && { bottom: 130 }]}>
             <View style={{ flex: 1 }}>
               <Text style={styles.compareTrayTitle}>
                 ⚖️ {language === 'en' ? `Compare (${compareIds.length}/2)` : `ንጽጽር (${compareIds.length}/2)`}
@@ -4848,23 +5632,130 @@ export default function App() {
           </View>
         )}
 
-        {/* Bottom Tab Bar */}
+        {/* Sticky Mobile View Bag Summary Bar */}
+        {cartCount > 0 && activeTab !== 'cart' && (
+          <View style={styles.stickyBagBarWrap}>
+            <TouchableOpacity
+              style={styles.stickyBagBar}
+              onPress={() => setActiveTab('cart')}
+              activeOpacity={0.9}
+            >
+              <View style={{ flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 }}>
+                <View style={styles.stickyBagIconTile}>
+                  <BoutiqueBagIcon color={COLORS.white} />
+                </View>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.stickyBagTitle} numberOfLines={1}>
+                    {language === 'en'
+                      ? `${cartCount} ${cartCount === 1 ? 'item' : 'items'} · ETB ${cartSubtotal.toLocaleString('en-US')}`
+                      : `${cartCount} ዕቃ · ETB ${cartSubtotal.toLocaleString('en-US')}`}
+                  </Text>
+                  <Text style={styles.stickyBagSub} numberOfLines={1}>
+                    {qualifiesForFreeDelivery
+                      ? language === 'en'
+                        ? 'Free Addis Ababa delivery unlocked'
+                        : 'ነጻ የአዲስ አበባ መላኪያ ተከፍቷል'
+                      : language === 'en'
+                        ? `Add ETB ${(FREE_DELIVERY_THRESHOLD - cartSubtotal).toLocaleString('en-US')} for free delivery`
+                        : `ለነጻ መላኪያ ETB ${(FREE_DELIVERY_THRESHOLD - cartSubtotal).toLocaleString('en-US')} ይጨምሩ`}
+                  </Text>
+                </View>
+              </View>
+              <View style={styles.stickyBagCta}>
+                <Text style={styles.stickyBagCtaText}>
+                  {language === 'en' ? 'VIEW BAG →' : 'ቦርሳ እይ →'}
+                </Text>
+              </View>
+            </TouchableOpacity>
+          </View>
+        )}
+
+        {/* 5-Tab Mobile Bottom Navigation Bar (Matches Web Mobile Nav) */}
         <View style={styles.bottomBar}>
-          <TouchableOpacity style={styles.bottomTab} onPress={() => setActiveTab('shop')}>
-            {activeTab === 'shop' && <View style={styles.bottomActiveIndicator} />}
-            <BoutiqueHomeIcon color={activeTab === 'shop' ? COLORS.forest : COLORS.muted} />
-            <Text style={[styles.bottomTabLabel, activeTab === 'shop' && styles.bottomTabActiveText]}>
+          <TouchableOpacity
+            style={styles.bottomTab}
+            onPress={() => {
+              setShowCategoryDrawer(false);
+              setActiveTab('shop');
+            }}
+          >
+            {activeTab === 'shop' && !showCategoryDrawer && selectedCategory === 'All' && (
+              <View style={styles.bottomActiveIndicator} />
+            )}
+            <BoutiqueHomeIcon
+              color={
+                activeTab === 'shop' && !showCategoryDrawer && selectedCategory === 'All'
+                  ? COLORS.ink
+                  : COLORS.subtle
+              }
+            />
+            <Text
+              style={[
+                styles.bottomTabLabel,
+                activeTab === 'shop' && !showCategoryDrawer && selectedCategory === 'All' && styles.bottomTabActiveText,
+              ]}
+              numberOfLines={1}
+            >
               {t.shop}
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.bottomTab} onPress={() => setActiveTab('wishlist')}>
+          <TouchableOpacity
+            style={styles.bottomTab}
+            onPress={() => {
+              setDrawerBrowseDep(department);
+              setDrawerCatQuery('');
+              setShowCategoryDrawer(true);
+            }}
+          >
+            {(showCategoryDrawer || (activeTab === 'shop' && selectedCategory !== 'All')) && (
+              <View style={styles.bottomActiveIndicator} />
+            )}
+            <BoutiqueCategoriesIcon
+              color={
+                showCategoryDrawer || (activeTab === 'shop' && selectedCategory !== 'All')
+                  ? COLORS.ink
+                  : COLORS.subtle
+              }
+            />
+            <Text
+              style={[
+                styles.bottomTabLabel,
+                (showCategoryDrawer || (activeTab === 'shop' && selectedCategory !== 'All')) &&
+                  styles.bottomTabActiveText,
+              ]}
+              numberOfLines={1}
+            >
+              {t.categories}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.bottomTab}
+            onPress={() => {
+              setShowCategoryDrawer(false);
+              setShowCameraModal(true);
+            }}
+          >
+            <BoutiqueCameraIcon color={COLORS.crimson} />
+            <Text style={[styles.bottomTabLabel, { color: COLORS.crimson, fontWeight: '700' }]} numberOfLines={1}>
+              {language === 'en' ? 'Visual' : 'ካሜራ'}
+            </Text>
+          </TouchableOpacity>
+
+          <TouchableOpacity
+            style={styles.bottomTab}
+            onPress={() => {
+              setShowCategoryDrawer(false);
+              setActiveTab('wishlist');
+            }}
+          >
             {activeTab === 'wishlist' && <View style={styles.bottomActiveIndicator} />}
             <View style={styles.tabIconWrap}>
               <Text
                 style={[
                   styles.bottomHeartGlyph,
-                  activeTab === 'wishlist' && { color: COLORS.terracotta },
+                  activeTab === 'wishlist' && { color: COLORS.crimson },
                 ]}
               >
                 {activeTab === 'wishlist' ? '♥' : '♡'}
@@ -4877,26 +5768,413 @@ export default function App() {
             </View>
             <Text
               style={[styles.bottomTabLabel, activeTab === 'wishlist' && styles.bottomTabActiveText]}
+              numberOfLines={1}
             >
               {t.wishlist}
             </Text>
           </TouchableOpacity>
 
-          <TouchableOpacity style={styles.bottomTab} onPress={() => setActiveTab('cart')}>
-            {activeTab === 'cart' && <View style={styles.bottomActiveIndicator} />}
-            <View style={styles.tabIconWrap}>
-              <BoutiqueBagIcon color={activeTab === 'cart' ? COLORS.forest : COLORS.muted} />
-              {cartCount > 0 && (
-                <View style={styles.tabBadge}>
-                  <Text style={styles.tabBadgeText}>{cartCount}</Text>
-                </View>
-              )}
-            </View>
-            <Text style={[styles.bottomTabLabel, activeTab === 'cart' && styles.bottomTabActiveText]}>
-              {t.bag}
+          <TouchableOpacity
+            style={styles.bottomTab}
+            onPress={() => {
+              setShowCategoryDrawer(false);
+              setAuthError(null);
+              setShowAuthModal(true);
+            }}
+          >
+            <BoutiqueUserIcon color={currentUser ? COLORS.ink : COLORS.subtle} />
+            <Text
+              style={[styles.bottomTabLabel, currentUser ? styles.bottomTabActiveText : null]}
+              numberOfLines={1}
+            >
+              {currentUser
+                ? currentUser.name.split(' ')[0]
+                : language === 'en'
+                  ? 'Account'
+                  : 'መለያ'}
             </Text>
           </TouchableOpacity>
         </View>
+
+        {/* Split-Rail Categories Directory Modal (Matches Web CategoryDrawer) */}
+        <Modal
+          visible={showCategoryDrawer}
+          animationType="slide"
+          onRequestClose={() => setShowCategoryDrawer(false)}
+        >
+          <View style={styles.modalSafe}>
+            <View style={styles.catDrawerHeader}>
+              <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8 }}>
+                  <BoutiqueCategoriesIcon color={COLORS.ink} />
+                  <Text style={styles.detailHeaderTitle}>{t.categories}</Text>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setShowCategoryDrawer(false)}
+                  style={styles.backButton}
+                  accessibilityLabel="Close categories"
+                >
+                  <Text style={styles.clearSearchText}>×</Text>
+                </TouchableOpacity>
+              </View>
+              <View style={styles.catDrawerSearchBox}>
+                <BoutiqueSearchIcon color={COLORS.subtle} />
+                <TextInput
+                  value={drawerCatQuery}
+                  onChangeText={setDrawerCatQuery}
+                  placeholder={
+                    language === 'en'
+                      ? 'Search categories or styles (e.g. Polo, Kemis, Shoes)…'
+                      : 'ምድቦችን ይፈልጉ (ለምሳሌ ቀሚስ፣ ጫማ)…'
+                  }
+                  placeholderTextColor={COLORS.subtle}
+                  style={styles.searchInput}
+                />
+                {drawerCatQuery.trim().length > 0 && (
+                  <TouchableOpacity onPress={() => setDrawerCatQuery('')}>
+                    <Text style={styles.clearSearchText}>×</Text>
+                  </TouchableOpacity>
+                )}
+              </View>
+            </View>
+
+            <View style={styles.catDrawerBody}>
+              {/* Left Department Rail */}
+              <View style={styles.catRail}>
+                {(['All', 'Women', 'Men', 'Kids'] as Department[]).map((dep) => {
+                  const active = drawerBrowseDep === dep;
+                  const depText =
+                    dep === 'All'
+                      ? language === 'en'
+                        ? 'All'
+                        : 'ሁሉም'
+                      : dep === 'Women'
+                        ? language === 'en'
+                          ? 'Women'
+                          : 'ሴቶች'
+                        : dep === 'Men'
+                          ? language === 'en'
+                            ? 'Men'
+                            : 'ወንዶች'
+                          : language === 'en'
+                            ? 'Kids'
+                            : 'ልጆች';
+                  return (
+                    <TouchableOpacity
+                      key={`cat-rail-${dep}`}
+                      style={[styles.catRailBtn, active && styles.catRailBtnActive]}
+                      onPress={() => setDrawerBrowseDep(dep)}
+                    >
+                      {active && <View style={styles.catRailActiveBar} />}
+                      <Text style={[styles.catRailText, active && styles.catRailTextActive]}>
+                        {depText}
+                      </Text>
+                    </TouchableOpacity>
+                  );
+                })}
+              </View>
+
+              {/* Right Category Grid & Subcategories */}
+              <ScrollView style={styles.catPane} contentContainerStyle={{ paddingBottom: 40 }}>
+                {(() => {
+                  const dq = drawerCatQuery.trim().toLowerCase();
+                  const depCount = publishedProducts.filter(
+                    (p) => drawerBrowseDep === 'All' || p.department === drawerBrowseDep,
+                  ).length;
+                  const visibleCats = [...categories]
+                    .filter((cat) => {
+                      const matchesDep =
+                        drawerBrowseDep === 'All' ||
+                        cat.department === 'All' ||
+                        cat.department === drawerBrowseDep;
+                      if (!matchesDep) return false;
+                      if (!dq) return true;
+                      return (
+                        cat.name.toLowerCase().includes(dq) ||
+                        cat.nameAm.toLowerCase().includes(dq) ||
+                        cat.subcategories.some((sub) => sub.toLowerCase().includes(dq))
+                      );
+                    })
+                    .sort((a, b) => {
+                      const countA = publishedProducts.filter(
+                        (p) =>
+                          (drawerBrowseDep === 'All' || p.department === drawerBrowseDep) &&
+                          p.category.toLowerCase() === a.name.toLowerCase(),
+                      ).length;
+                      const countB = publishedProducts.filter(
+                        (p) =>
+                          (drawerBrowseDep === 'All' || p.department === drawerBrowseDep) &&
+                          p.category.toLowerCase() === b.name.toLowerCase(),
+                      ).length;
+                      if (countA === 0 && countB > 0) return 1;
+                      if (countB === 0 && countA > 0) return -1;
+                      return countB - countA;
+                    });
+
+                  return (
+                    <>
+                      <TouchableOpacity
+                        style={styles.catShopAllBanner}
+                        onPress={() => {
+                          setDepartment(drawerBrowseDep);
+                          setSelectedCategory('All');
+                          setSelectedSubcategory('All');
+                          setDealsOnly(false);
+                          setActiveTab('shop');
+                          setShowCategoryDrawer(false);
+                        }}
+                      >
+                        <Text style={styles.catShopAllText}>
+                          {language === 'en'
+                            ? `Shop All ${drawerBrowseDep === 'All' ? 'Belika' : departmentLabel(drawerBrowseDep)}`
+                            : `ሁሉንም ${departmentLabel(drawerBrowseDep)} ይመልከቱ`}
+                        </Text>
+                        <Text style={styles.catShopAllCount}>{depCount} ›</Text>
+                      </TouchableOpacity>
+
+                      <View style={styles.filterPanelHead}>
+                        <Text style={styles.categoryHeadingCaps}>
+                          {language === 'en' ? 'SHOP BY CATEGORY' : 'በምድብ ይምረጡ'} ({visibleCats.length})
+                        </Text>
+                        <View style={styles.catViewToggleWrap}>
+                          <TouchableOpacity
+                            style={[
+                              styles.catViewToggleBtn,
+                              drawerViewMode === 'grid' && styles.catViewToggleBtnActive,
+                            ]}
+                            onPress={() => setDrawerViewMode('grid')}
+                          >
+                            <Text
+                              style={[
+                                styles.catViewToggleText,
+                                drawerViewMode === 'grid' && styles.catViewToggleTextActive,
+                              ]}
+                            >
+                              {language === 'en' ? 'Grid' : 'ግሪድ'}
+                            </Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={[
+                              styles.catViewToggleBtn,
+                              drawerViewMode === 'expanded' && styles.catViewToggleBtnActive,
+                            ]}
+                            onPress={() => setDrawerViewMode('expanded')}
+                          >
+                            <Text
+                              style={[
+                                styles.catViewToggleText,
+                                drawerViewMode === 'expanded' && styles.catViewToggleTextActive,
+                              ]}
+                            >
+                              {language === 'en' ? 'Expanded' : 'ሰፊ'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+
+                      {visibleCats.length === 0 ? (
+                        <View style={styles.emptyBox}>
+                          <Text style={styles.emptyText}>
+                            {language === 'en'
+                              ? `No categories match "${drawerCatQuery}".`
+                              : `"${drawerCatQuery}" የሚመሳሰል ምድብ አልተገኘም።`}
+                          </Text>
+                          <TouchableOpacity
+                            style={[styles.secondarySmallButton, { marginTop: 10 }]}
+                            onPress={() => setDrawerCatQuery('')}
+                          >
+                            <Text style={styles.secondarySmallButtonText}>
+                              {language === 'en' ? 'Reset Search' : 'ዳግም ጀምር'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      ) : drawerViewMode === 'grid' ? (
+                        <View style={styles.catGridWrap}>
+                          {visibleCats.map((cat) => {
+                            const thumb = CATEGORY_THUMBNAILS[cat.name];
+                            const count = publishedProducts.filter(
+                              (p) =>
+                                (drawerBrowseDep === 'All' || p.department === drawerBrowseDep) &&
+                                p.category.toLowerCase() === cat.name.toLowerCase(),
+                            ).length;
+                            const activeCat = selectedCategory === cat.name;
+                            return (
+                              <TouchableOpacity
+                                key={`cat-grid-${cat.id}`}
+                                style={styles.catGridCard}
+                                onPress={() => {
+                                  setDepartment(cat.department === 'All' ? drawerBrowseDep : cat.department);
+                                  setSelectedCategory(cat.name);
+                                  setSelectedSubcategory('All');
+                                  setDealsOnly(false);
+                                  setActiveTab('shop');
+                                  setShowCategoryDrawer(false);
+                                }}
+                              >
+                                <View
+                                  style={[
+                                    styles.catGridPhotoBox,
+                                    activeCat && styles.catGridPhotoBoxActive,
+                                  ]}
+                                >
+                                  {thumb ? (
+                                    <Image source={thumb} style={styles.catGridImg} resizeMode="cover" />
+                                  ) : (
+                                    <Text style={styles.circularCatEmoji}>{categoryIcon(cat)}</Text>
+                                  )}
+                                  {count > 0 && (
+                                    <View style={styles.catGridCountBadge}>
+                                      <Text style={styles.catGridCountText}>{count}</Text>
+                                    </View>
+                                  )}
+                                </View>
+                                <Text
+                                  style={[styles.catGridLabel, activeCat && { color: COLORS.crimson }]}
+                                  numberOfLines={2}
+                                >
+                                  {language === 'en' ? cat.name : cat.nameAm}
+                                </Text>
+                              </TouchableOpacity>
+                            );
+                          })}
+                        </View>
+                      ) : (
+                        <View style={{ gap: 10, marginTop: 8 }}>
+                          {visibleCats.map((cat) => {
+                            const thumb = CATEGORY_THUMBNAILS[cat.name];
+                            const count = publishedProducts.filter(
+                              (p) =>
+                                (drawerBrowseDep === 'All' || p.department === drawerBrowseDep) &&
+                                p.category.toLowerCase() === cat.name.toLowerCase(),
+                            ).length;
+                            const activeCat = selectedCategory === cat.name;
+                            return (
+                              <View key={`cat-exp-${cat.id}`} style={styles.catExpandedCard}>
+                                <TouchableOpacity
+                                  style={{ flexDirection: 'row', alignItems: 'center', gap: 10 }}
+                                  onPress={() => {
+                                    setDepartment(cat.department === 'All' ? drawerBrowseDep : cat.department);
+                                    setSelectedCategory(cat.name);
+                                    setSelectedSubcategory('All');
+                                    setDealsOnly(false);
+                                    setActiveTab('shop');
+                                    setShowCategoryDrawer(false);
+                                  }}
+                                >
+                                  <View style={styles.catGridPhotoBox}>
+                                    {thumb ? (
+                                      <Image source={thumb} style={styles.catGridImg} resizeMode="cover" />
+                                    ) : (
+                                      <Text style={styles.circularCatEmoji}>{categoryIcon(cat)}</Text>
+                                    )}
+                                  </View>
+                                  <View style={{ flex: 1 }}>
+                                    <Text style={[styles.staffCardTitle, activeCat && { color: COLORS.crimson }]}>
+                                      {language === 'en' ? cat.name : cat.nameAm}
+                                    </Text>
+                                    <Text style={styles.staffMeta}>
+                                      {count} {language === 'en' ? 'styles available' : 'ቅጦች አሉ'}
+                                    </Text>
+                                  </View>
+                                  <Text style={styles.wishlistBackText}>
+                                    {language === 'en' ? 'View all ›' : 'ሁሉንም ›'}
+                                  </Text>
+                                </TouchableOpacity>
+                                {cat.subcategories.length > 0 && (
+                                  <View style={[styles.sizeRow, { marginTop: 8, paddingTop: 8, borderTopWidth: 1, borderTopColor: COLORS.line }]}>
+                                    {cat.subcategories.map((sub) => (
+                                      <TouchableOpacity
+                                        key={`exp-sub-${cat.id}-${sub}`}
+                                        style={styles.catSubChip}
+                                        onPress={() => {
+                                          setDepartment(cat.department === 'All' ? drawerBrowseDep : cat.department);
+                                          setSelectedCategory(cat.name);
+                                          setSelectedSubcategory(sub);
+                                          setDealsOnly(false);
+                                          setActiveTab('shop');
+                                          setShowCategoryDrawer(false);
+                                        }}
+                                      >
+                                        <Text style={styles.catSubChipText}>{sub}</Text>
+                                      </TouchableOpacity>
+                                    ))}
+                                  </View>
+                                )}
+                              </View>
+                            );
+                          })}
+                        </View>
+                      )}
+
+                      {/* Hairline Subcategory Directory */}
+                      {visibleCats.length > 0 && (
+                        <View style={styles.catHairlineSection}>
+                          {visibleCats
+                            .filter((cat) => cat.subcategories.length > 0)
+                            .map((cat) => {
+                              const subsToShow = dq
+                                ? cat.subcategories.filter(
+                                    (sub) =>
+                                      sub.toLowerCase().includes(dq) ||
+                                      cat.name.toLowerCase().includes(dq) ||
+                                      cat.nameAm.toLowerCase().includes(dq),
+                                  )
+                                : cat.subcategories;
+                              if (subsToShow.length === 0) return null;
+                              return (
+                                <View
+                                  key={`dir-sub-${cat.id}`}
+                                  style={{ paddingVertical: 10, borderBottomWidth: 1, borderBottomColor: COLORS.line }}
+                                >
+                                  <View style={styles.filterPanelHead}>
+                                    <Text style={styles.staffCardTitle}>
+                                      {language === 'en' ? cat.name : cat.nameAm}
+                                    </Text>
+                                    <TouchableOpacity
+                                      onPress={() => {
+                                        setDepartment(cat.department === 'All' ? drawerBrowseDep : cat.department);
+                                        setSelectedCategory(cat.name);
+                                        setSelectedSubcategory('All');
+                                        setDealsOnly(false);
+                                        setActiveTab('shop');
+                                        setShowCategoryDrawer(false);
+                                      }}
+                                    >
+                                      <Text style={styles.staffMeta}>{language === 'en' ? 'All ›' : 'ሁሉም ›'}</Text>
+                                    </TouchableOpacity>
+                                  </View>
+                                  <View style={styles.catSubGrid}>
+                                    {subsToShow.map((sub) => (
+                                      <TouchableOpacity
+                                        key={`dir-sub-btn-${cat.id}-${sub}`}
+                                        style={styles.catSubChip}
+                                        onPress={() => {
+                                          setDepartment(cat.department === 'All' ? drawerBrowseDep : cat.department);
+                                          setSelectedCategory(cat.name);
+                                          setSelectedSubcategory(sub);
+                                          setDealsOnly(false);
+                                          setActiveTab('shop');
+                                          setShowCategoryDrawer(false);
+                                        }}
+                                      >
+                                        <Text style={styles.catSubChipText} numberOfLines={1}>
+                                          {sub}
+                                        </Text>
+                                      </TouchableOpacity>
+                                    ))}
+                                  </View>
+                                </View>
+                              );
+                            })}
+                        </View>
+                      )}
+                    </>
+                  );
+                })()}
+              </ScrollView>
+            </View>
+          </View>
+        </Modal>
 
         {/* Quick-Add Sheet Modal */}
         <Modal
@@ -5466,7 +6744,9 @@ export default function App() {
                         </Text>
                         {selectedVariant && (
                           <Text style={styles.staffMeta}>
-                            {selectedVariant.stock} {t.remaining}
+                            {selectedVariant.stock > 0
+                              ? `${selectedVariant.stock} ${t.remaining}`
+                              : t.outOfStock}
                           </Text>
                         )}
                       </View>
@@ -5486,6 +6766,47 @@ export default function App() {
                         </TouchableOpacity>
                       </View>
                     </View>
+
+                    {((selectedVariant && selectedVariant.stock <= 0) ||
+                      (selectedProduct.variants ?? []).reduce((s, v) => s + v.stock, 0) <= 0) && (
+                      <View style={styles.waitlistNotifyBox}>
+                        <Text style={styles.waitlistNotifyTitle}>
+                          🔔 {language === 'en' ? 'Sold Out — Notify Me When Restocked' : 'አልቋል — ሲገባ አሳውቁኝ'}
+                        </Text>
+                        <Text style={styles.staffMeta}>
+                          {language === 'en'
+                            ? `Get alerted when ${selectedSize || 'your size'} / ${selectedColor || 'color'} arrives.`
+                            : 'ይህ መጠንና ቀለም ሲገባ ወዲያውኑ እናሳውቅዎታለን።'}
+                        </Text>
+                        <View style={{ flexDirection: 'row', gap: 6, marginTop: 8, alignItems: 'center' }}>
+                          <TextInput
+                            value={waitlistContact}
+                            onChangeText={setWaitlistContact}
+                            placeholder={
+                              customerPhone ||
+                              (language === 'en' ? 'Phone (+2519…) or email' : 'ስልክ ወይም ኢሜል')
+                            }
+                            placeholderTextColor={COLORS.muted}
+                            style={[styles.inlineInput, { flex: 1, marginBottom: 0 }]}
+                          />
+                          <TouchableOpacity
+                            style={styles.primarySmallButton}
+                            onPress={() =>
+                              void joinWaitlist(
+                                selectedProduct,
+                                selectedSize || 'Standard',
+                                selectedColor || 'Default',
+                                waitlistContact || customerPhone || currentUser?.identifier || '',
+                              )
+                            }
+                          >
+                            <Text style={styles.primarySmallButtonText}>
+                              {language === 'en' ? 'Notify Me' : 'አሳውቁኝ'}
+                            </Text>
+                          </TouchableOpacity>
+                        </View>
+                      </View>
+                    )}
 
                     <Text style={styles.detailSizeLabel}>{t.customFitLabel}</Text>
                     <TextInput
@@ -6249,14 +7570,122 @@ export default function App() {
               <View style={styles.backButton} />
             </View>
             <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
+              {/* Server Status & URL Switcher */}
+              <View style={styles.serverPillBox}>
+                <View style={{ flex: 1 }}>
+                  <Text style={styles.serverPillText}>
+                    {serverReachable === 'online'
+                      ? '● Server Online · Cloud Sync Ready'
+                      : serverReachable === 'not-published'
+                        ? '⚠ Shared URL Returned 404 (Not Published)'
+                        : serverReachable === 'checking'
+                          ? 'Checking Belika server…'
+                          : '● Server Unreachable (Offline Mode)'}
+                  </Text>
+                  <Text style={styles.staffMeta} numberOfLines={1}>
+                    {apiBaseUrl}
+                  </Text>
+                </View>
+                <TouchableOpacity
+                  style={styles.foldToggleBadge}
+                  onPress={() => setShowServerConfigInAuth((v) => !v)}
+                >
+                  <Text style={styles.foldToggleText}>
+                    {showServerConfigInAuth ? 'Hide URL' : 'Server URL'}
+                  </Text>
+                </TouchableOpacity>
+              </View>
+
+              {(showServerConfigInAuth || serverReachable === 'not-published') && (
+                <View style={styles.serverConfigCard}>
+                  <Text style={styles.filterSubLabel}>
+                    {serverReachable === 'not-published'
+                      ? 'Tip: Click "Share / Publish App" in AI Studio for the Shared URL, or switch to Dev URL while testing:'
+                      : 'Belika Server URL'}
+                  </Text>
+                  <TextInput
+                    value={apiBaseUrl}
+                    onChangeText={setApiBaseUrl}
+                    placeholder="https://..."
+                    placeholderTextColor={COLORS.subtle}
+                    autoCapitalize="none"
+                    style={styles.formInput}
+                  />
+                  <View style={styles.staffActions}>
+                    <TouchableOpacity
+                      style={styles.primarySmallButton}
+                      onPress={() => void testServerConnection()}
+                    >
+                      <Text style={styles.primarySmallButtonText}>Test Server</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondarySmallButton}
+                      onPress={() => {
+                        setApiBaseUrl(SHARED_API_BASE);
+                        setServerTestMsg(null);
+                      }}
+                    >
+                      <Text style={styles.secondarySmallButtonText}>Shared URL</Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondarySmallButton}
+                      onPress={() => {
+                        setApiBaseUrl(DEV_API_BASE);
+                        setServerTestMsg(null);
+                      }}
+                    >
+                      <Text style={styles.secondarySmallButtonText}>Dev URL</Text>
+                    </TouchableOpacity>
+                  </View>
+                  {serverTestMsg ? <Text style={styles.serverStatusText}>{serverTestMsg}</Text> : null}
+                </View>
+              )}
+
               {currentUser ? (
                 <View style={styles.guidanceCard}>
                   <Text style={styles.detailEyebrow}>{currentUser.role.toUpperCase()}</Text>
                   <Text style={styles.detailName}>{currentUser.name}</Text>
                   <Text style={styles.staffMeta}>{currentUser.identifier}</Text>
+                  <View style={[styles.staffActions, { marginTop: 12 }]}>
+                    <TouchableOpacity
+                      style={styles.secondarySmallButton}
+                      onPress={() => {
+                        setShowAuthModal(false);
+                        setActiveTab('cart');
+                      }}
+                    >
+                      <Text style={styles.secondarySmallButtonText}>
+                        🛍 {t.bag} ({cartCount})
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondarySmallButton}
+                      onPress={() => {
+                        setShowAuthModal(false);
+                        setActiveTab('wishlist');
+                      }}
+                    >
+                      <Text style={styles.secondarySmallButtonText}>
+                        ♡ {t.wishlist} ({favorites.length})
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={styles.secondarySmallButton}
+                      onPress={() => {
+                        setShowAuthModal(false);
+                        setTrackLookupResult(null);
+                        setTrackLookupError(null);
+                        setShowTrackLookupModal(true);
+                      }}
+                    >
+                      <Text style={styles.secondarySmallButtonText}>
+                        📦 {language === 'en' ? 'Track Order' : 'ትዕዛዝ ክትትል'}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
                   {isStaffUser && (
                     <TouchableOpacity
-                      style={[styles.primaryButton, { backgroundColor: COLORS.forest }]}
+                      style={[styles.primaryButton, { backgroundColor: COLORS.ink, marginTop: 12 }]}
                       onPress={() => {
                         setShowAuthModal(false);
                         setShowStaff(true);
@@ -6276,44 +7705,46 @@ export default function App() {
                 </View>
               ) : (
                 <>
-                  <View style={styles.staffWebTabsCard}>
+                  <View style={styles.studioUnderlineBar}>
                     {(
                       [
                         { id: 'signin', label: language === 'en' ? 'Sign In' : 'ግባ' },
                         { id: 'signup', label: language === 'en' ? 'Create Account' : 'ተመዝገብ' },
                         ...(!hasOwnerSetup
-                          ? [{ id: 'claim-owner', label: language === 'en' ? 'Owner Setup' : 'ባለቤት' }]
+                          ? [{ id: 'claim-owner' as const, label: language === 'en' ? 'Owner Setup' : 'ባለቤት' }]
                           : []),
-                      ] as const
-                    ).map((m) => (
-                      <TouchableOpacity
-                        key={m.id}
-                        onPress={() => {
-                          setAuthMode(m.id);
-                          setAuthError(null);
-                        }}
-                        style={[styles.staffWebTabBtn, authMode === m.id && styles.staffWebTabBtnActive]}
-                      >
-                        <Text
-                          style={[
-                            styles.staffWebTabText,
-                            authMode === m.id && styles.staffWebTabTextActive,
-                          ]}
+                      ] as Array<{ id: 'signin' | 'signup' | 'claim-owner'; label: string }>
+                    ).map((m) => {
+                      const active = authMode === m.id;
+                      return (
+                        <TouchableOpacity
+                          key={m.id}
+                          onPress={() => {
+                            setAuthMode(m.id);
+                            setAuthError(null);
+                          }}
+                          style={[styles.studioUnderlineTab, active && styles.studioUnderlineTabActive]}
                         >
-                          {m.label}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
+                          <Text style={[styles.studioUnderlineText, active && styles.studioUnderlineTextActive]}>
+                            {m.label}
+                          </Text>
+                        </TouchableOpacity>
+                      );
+                    })}
                   </View>
 
-                  {authError ? <Text style={styles.localWarning}>{authError}</Text> : null}
+                  {authError ? (
+                    <View style={styles.errorBannerBox}>
+                      <Text style={styles.errorBannerText}>{authError}</Text>
+                    </View>
+                  ) : null}
 
                   {(authMode === 'signup' || authMode === 'claim-owner') && (
                     <TextInput
                       value={authName}
                       onChangeText={setAuthName}
                       placeholder={language === 'en' ? 'Full Name' : 'ሙሉ ስም'}
-                      placeholderTextColor={COLORS.muted}
+                      placeholderTextColor={COLORS.subtle}
                       style={styles.formInput}
                     />
                   )}
@@ -6325,7 +7756,7 @@ export default function App() {
                         ? 'Phone (+2519…) or Email Address'
                         : 'ስልክ ቁጥር ወይም ኢሜል'
                     }
-                    placeholderTextColor={COLORS.muted}
+                    placeholderTextColor={COLORS.subtle}
                     autoCapitalize="none"
                     style={styles.formInput}
                   />
@@ -6334,7 +7765,7 @@ export default function App() {
                       value={authPhone}
                       onChangeText={setAuthPhone}
                       placeholder={language === 'en' ? 'Phone number (for delivery)' : 'ስልክ ቁጥር'}
-                      placeholderTextColor={COLORS.muted}
+                      placeholderTextColor={COLORS.subtle}
                       keyboardType="phone-pad"
                       style={styles.formInput}
                     />
@@ -6349,7 +7780,7 @@ export default function App() {
                           ? 'Password or Staff PIN'
                           : 'የይለፍ ቃል / ፒን'
                     }
-                    placeholderTextColor={COLORS.muted}
+                    placeholderTextColor={COLORS.subtle}
                     secureTextEntry
                     style={styles.formInput}
                   />
@@ -6358,7 +7789,7 @@ export default function App() {
                       value={authOwnerPin}
                       onChangeText={setAuthOwnerPin}
                       placeholder="Server Setup Code (if configured)"
-                      placeholderTextColor={COLORS.muted}
+                      placeholderTextColor={COLORS.subtle}
                       secureTextEntry
                       style={styles.formInput}
                     />
@@ -6382,6 +7813,19 @@ export default function App() {
                               : 'ግባ'}
                     </Text>
                   </TouchableOpacity>
+
+                  {(serverReachable !== 'online' || authError) && (
+                    <TouchableOpacity
+                      style={styles.offlineProfileBtn}
+                      onPress={continueOfflineCustomer}
+                    >
+                      <Text style={styles.offlineProfileBtnText}>
+                        {language === 'en'
+                          ? 'Continue with Offline Customer Profile (Local Checkout)'
+                          : 'ያለ ሰርቨር በስልክ መለያ ይቀጥሉ'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                 </>
               )}
             </ScrollView>
@@ -6409,22 +7853,39 @@ export default function App() {
                 <Text style={styles.guidanceTitle}>
                   {language === 'en' ? 'Need urgent payment or delivery help?' : 'ፈጣን እገዛ ይፈልጋሉ?'}
                 </Text>
-                <View style={styles.branchActionRow}>
-                  <TouchableOpacity
-                    style={styles.branchActionBtn}
-                    onPress={() =>
-                      void openExternalUrl(`tel:${branches.Women.supportPhone.replace(/\s+/g, '')}`, 'Call Support')
-                    }
-                  >
-                    <Text style={styles.branchActionText}>📞 {branches.Women.supportPhone}</Text>
-                  </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.branchActionBtn}
-                    onPress={() => void openExternalUrl(branches.Women.telegramSupport, 'Telegram Support')}
-                  >
-                    <Text style={styles.branchActionText}>✈️ Telegram</Text>
-                  </TouchableOpacity>
-                </View>
+                {(() => {
+                  const supBranch = branches[department === 'All' ? 'Women' : department];
+                  return (
+                    <View style={styles.branchActionRow}>
+                      <TouchableOpacity
+                        style={styles.branchActionBtn}
+                        onPress={() =>
+                          void openExternalUrl(`tel:${supBranch.supportPhone.replace(/\s+/g, '')}`, 'Call Support')
+                        }
+                      >
+                        <Text style={styles.branchActionText}>📞 {supBranch.supportPhone}</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.branchActionBtn}
+                        onPress={() => void openExternalUrl(supBranch.telegramSupport, 'Telegram Support')}
+                      >
+                        <Text style={styles.branchActionText}>✈️ Telegram</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.branchActionBtn}
+                        onPress={() => void openExternalUrl(supBranch.tiktokUrl, 'TikTok')}
+                      >
+                        <Text style={styles.branchActionText}>🎵 TikTok</Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.branchActionBtn}
+                        onPress={() => void openExternalUrl(INSTAGRAM_URL, 'Instagram')}
+                      >
+                        <Text style={styles.branchActionText}>📸 Instagram</Text>
+                      </TouchableOpacity>
+                    </View>
+                  );
+                })()}
               </View>
 
               <Text style={styles.formLabel}>{language === 'en' ? 'Topic' : 'ርዕስ'}</Text>
@@ -6505,7 +7966,7 @@ export default function App() {
               contentContainerStyle={styles.staffContent}
               keyboardShouldPersistTaps="handled"
             >
-              {/* Ivory Editorial Header & Tab Switcher (matches Chrome web Studio) */}
+              {/* Monochrome Editorial Studio Header & Underline Tab Switcher (matches Web Screenshot 3) */}
               <View style={styles.staffWebHeaderWrap}>
                 <TouchableOpacity onPress={() => setShowStaff(false)} style={styles.staffBackLink}>
                   <Text style={styles.staffBackLinkText}>
@@ -6514,53 +7975,71 @@ export default function App() {
                 </TouchableOpacity>
                 <Text style={styles.staffWebTitle}>{t.staffTitle}</Text>
 
-                <View style={styles.staffWebTabsCard}>
+                <ScrollView
+                  horizontal
+                  showsHorizontalScrollIndicator={false}
+                  style={styles.studioUnderlineBar}
+                >
                   {(
                     [
-                      { id: 'catalog', label: language === 'en' ? 'Upload Item' : 'አዲስ ዕቃ' },
-                      { id: 'stock', label: `${t.stock} (${products.length})` },
-                      { id: 'categories', label: `${t.categories} (${categories.length})` },
-                      { id: 'promos', label: `${language === 'en' ? 'Promos' : 'ቅናሾች'} (${promos.length})` },
-                      { id: 'orders', label: `${t.orders} (${orders.length})` },
+                      { id: 'catalog', label: language === 'en' ? 'UPLOAD & STOCK' : 'ዕቃ እና ክምችት', count: products.length },
+                      { id: 'stock', label: language === 'en' ? 'INVENTORY' : 'ክምችት', count: products.length },
+                      { id: 'orders', label: t.orders.toUpperCase(), count: orders.length },
+                      {
+                        id: 'waitlist',
+                        label: language === 'en' ? 'WAITLIST' : 'ተጠባባቂ',
+                        count: waitlistEntries.filter((w) => w.status === 'pending').length,
+                      },
+                      { id: 'categories', label: t.categories.toUpperCase(), count: categories.length },
+                      { id: 'promos', label: language === 'en' ? 'PROMOS' : 'ቅናሾች', count: promos.length },
                       ...(currentUser?.role === 'owner'
-                        ? [{ id: 'admin' as const, label: language === 'en' ? 'Admin' : 'አስተዳዳሪ' }]
+                        ? [{ id: 'admin' as const, label: language === 'en' ? 'ADMIN' : 'አስተዳዳሪ', count: undefined }]
                         : []),
-                    ] as const
+                    ] as Array<{ id: StaffSection; label: string; count?: number }>
                   ).map((tab) => {
                     const isActive = staffSection === tab.id;
                     return (
                       <TouchableOpacity
                         key={tab.id}
                         onPress={() => setStaffSection(tab.id)}
-                        style={[styles.staffWebTabBtn, isActive && styles.staffWebTabBtnActive]}
+                        style={[styles.studioUnderlineTab, isActive && styles.studioUnderlineTabActive]}
                       >
-                        <Text style={[styles.staffWebTabText, isActive && styles.staffWebTabTextActive]}>
-                          {tab.label}
-                        </Text>
+                        <View style={{ flexDirection: 'row', alignItems: 'center', gap: 5 }}>
+                          <Text style={[styles.studioUnderlineText, isActive && styles.studioUnderlineTextActive]}>
+                            {tab.label}
+                          </Text>
+                          {typeof tab.count === 'number' && (
+                            <View style={[styles.studioCountBadge, isActive && styles.studioCountBadgeActive]}>
+                              <Text style={[styles.studioCountBadgeText, isActive && { color: COLORS.white }]}>
+                                {tab.count}
+                              </Text>
+                            </View>
+                          )}
+                        </View>
                       </TouchableOpacity>
                     );
                   })}
-                </View>
+                </ScrollView>
               </View>
 
-              {/* 2x2 Merchant KPI Grid (matches Chrome mobile preview) */}
+              {/* 2x2 Monochrome Merchant KPI Grid */}
               <View style={styles.kpiGrid}>
                 <View style={styles.kpiCard}>
-                  <Text style={styles.kpiLabel}>{language === 'en' ? 'ACTIVE SALES VOLUME' : 'አጠቃላይ ሽያጭ'}</Text>
+                  <Text style={styles.kpiLabel}>{language === 'en' ? 'ACTIVE SALES' : 'አጠቃላይ ሽያጭ'}</Text>
                   <Text style={styles.kpiVal}>ETB {merchantMetrics.activeRevenue.toLocaleString('en-US')}</Text>
                 </View>
                 <View style={styles.kpiCard}>
                   <Text style={styles.kpiLabel}>{language === 'en' ? 'OPEN ORDERS' : 'በሂደት ላይ ያሉ'}</Text>
-                  <Text style={[styles.kpiVal, { color: COLORS.terracotta }]}>{merchantMetrics.openOrders}</Text>
+                  <Text style={[styles.kpiVal, { color: COLORS.crimson }]}>{merchantMetrics.openOrders}</Text>
                 </View>
                 <View style={styles.kpiCard}>
-                  <Text style={styles.kpiLabel}>{language === 'en' ? 'LOW STOCK VARIANTS' : 'አነስተኛ ክምችት'}</Text>
-                  <Text style={[styles.kpiVal, { color: '#942C2C' }]}>
+                  <Text style={styles.kpiLabel}>{language === 'en' ? 'LOW STOCK' : 'አነስተኛ ክምችት'}</Text>
+                  <Text style={[styles.kpiVal, { color: COLORS.crimson }]}>
                     {merchantMetrics.lowStockVariants}
                   </Text>
                 </View>
                 <View style={styles.kpiCard}>
-                  <Text style={styles.kpiLabel}>{language === 'en' ? 'PUBLISHED ITEMS' : 'የታተሙ ዕቃዎች'}</Text>
+                  <Text style={styles.kpiLabel}>{language === 'en' ? 'PUBLISHED' : 'የታተሙ ዕቃዎች'}</Text>
                   <Text style={styles.kpiVal}>{merchantMetrics.publishedCount}</Text>
                 </View>
               </View>
@@ -6713,6 +8192,77 @@ export default function App() {
                             <Text style={styles.primarySmallButtonText}>Mark Resolved</Text>
                           </TouchableOpacity>
                         )}
+                      </View>
+                    ))
+                  )}
+                </>
+              )}
+
+              {staffSection === 'waitlist' && (
+                <>
+                  <View style={styles.filterPanelHead}>
+                    <Text style={styles.staffSectionTitle}>
+                      {language === 'en' ? 'Restock Waitlist' : 'የክምችት ተጠባባቂ ዝርዝር'} ({waitlistEntries.length})
+                    </Text>
+                    {waitlistEntries.some((w) => w.status === 'pending') && (
+                      <TouchableOpacity
+                        style={styles.primarySmallButton}
+                        onPress={() =>
+                          void notifyWaitlistEntries(
+                            waitlistEntries.filter((w) => w.status === 'pending').map((w) => w.id),
+                          )
+                        }
+                      >
+                        <Text style={styles.primarySmallButtonText}>
+                          {language === 'en' ? 'Notify All Pending' : 'ሁሉንም አሳውቅ'}
+                        </Text>
+                      </TouchableOpacity>
+                    )}
+                  </View>
+                  {waitlistEntries.length === 0 ? (
+                    <Text style={styles.emptyText}>
+                      {language === 'en'
+                        ? 'No out-of-stock notifications requested yet.'
+                        : 'ገና የተጠባባቂ ጥያቄ የለም።'}
+                    </Text>
+                  ) : (
+                    waitlistEntries.map((wl) => (
+                      <View key={wl.id} style={styles.staffCard}>
+                        <View style={styles.filterPanelHead}>
+                          <Text style={styles.staffCardTitle} numberOfLines={1}>
+                            {wl.productName} · {wl.size}/{wl.color}
+                          </Text>
+                          <Text
+                            style={{
+                              fontSize: 10.5,
+                              fontWeight: '800',
+                              color: wl.status === 'notified' ? '#1E6B47' : COLORS.crimson,
+                            }}
+                          >
+                            {wl.status.toUpperCase()}
+                          </Text>
+                        </View>
+                        <Text style={styles.staffMeta}>
+                          {wl.phone || wl.email} · {new Date(wl.createdAt).toLocaleDateString()}
+                        </Text>
+                        <View style={[styles.staffActions, { marginTop: 8 }]}>
+                          {wl.status === 'pending' && (
+                            <TouchableOpacity
+                              style={styles.primarySmallButton}
+                              onPress={() => void notifyWaitlistEntries([wl.id])}
+                            >
+                              <Text style={styles.primarySmallButtonText}>
+                                {language === 'en' ? 'Send Restock Alert' : 'አሳውቅ'}
+                              </Text>
+                            </TouchableOpacity>
+                          )}
+                          <TouchableOpacity
+                            style={styles.secondarySmallButton}
+                            onPress={() => void removeWaitlistEntry(wl.id)}
+                          >
+                            <Text style={styles.secondarySmallButtonText}>{t.remove}</Text>
+                          </TouchableOpacity>
+                        </View>
                       </View>
                     ))
                   )}
@@ -6980,50 +8530,64 @@ export default function App() {
 
               {staffSection === 'catalog' && (
                 <>
-                  <Text style={styles.staffSectionTitle}>
-                    {language === 'en' ? 'Upload New Item (AI Assisted)' : 'አዲስ እቃ ይጫኑ (በAI)'}
-                  </Text>
-                  <Text style={styles.staffMeta}>{t.addProductHelp}</Text>
+                  <View style={styles.studioUploadCard}>
+                    <View style={styles.filterPanelHead}>
+                      <Text style={styles.studioUploadHeading}>
+                        + {language === 'en' ? 'UPLOAD NEW ITEM (WITH AI)' : 'አዲስ እቃ ይጫኑ (በAI)'}
+                      </Text>
+                      <View style={styles.studioCountBadge}>
+                        <Text style={styles.studioCountBadgeText}>{uploadedPhotoUris.length}/8</Text>
+                      </View>
+                    </View>
+                    <Text style={styles.staffMeta}>{t.addProductHelp}</Text>
 
-                  <View style={styles.staffActions}>
-                    <TouchableOpacity
-                      style={styles.primarySmallButton}
-                      onPress={() => void pickImageForStaffUpload('camera')}
-                    >
-                      <Text style={styles.primarySmallButtonText}>📷 Camera</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.secondarySmallButton}
-                      onPress={() => void pickImageForStaffUpload('gallery')}
-                    >
-                      <Text style={styles.secondarySmallButtonText}>
-                        🖼️ Gallery ({uploadedPhotoUris.length}/8)
-                      </Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.primarySmallButton}
-                      disabled={aiAnalyzing || batchAiAnalyzing}
-                      onPress={() => void runAiRecognizeUpload()}
-                    >
-                      <Text style={styles.primarySmallButtonText}>
-                        {aiAnalyzing ? 'Analyzing…' : '✨ AI Recognize'}
-                      </Text>
-                    </TouchableOpacity>
+                    <View style={styles.studioUploadDashedZone}>
+                      <TouchableOpacity
+                        style={styles.studioOutlineBtn}
+                        onPress={() => void pickImageForStaffUpload('gallery')}
+                      >
+                        <Text style={styles.studioOutlineBtnText}>
+                          🖼️ {language === 'en' ? `Select Photos (${uploadedPhotoUris.length}/8)` : `ፎቶ ይምረጡ (${uploadedPhotoUris.length}/8)`}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.studioOutlineBtn}
+                        onPress={() => void pickImageForStaffUpload('camera')}
+                      >
+                        <Text style={styles.studioOutlineBtnText}>
+                          📷 {language === 'en' ? 'Take Outfit Photo' : 'በካሜራ አንሳ'}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        style={styles.studioBlackBtn}
+                        disabled={aiAnalyzing || batchAiAnalyzing}
+                        onPress={() => void runAiRecognizeUpload()}
+                      >
+                        <Text style={styles.studioBlackBtnText}>
+                          {aiAnalyzing
+                            ? language === 'en'
+                              ? 'Analyzing…'
+                              : 'በመለየት ላይ…'
+                            : language === 'en'
+                              ? '✨ AI Recognize & Detect Colors'
+                              : '✨ በAI ይለዩ'}
+                        </Text>
+                      </TouchableOpacity>
+                      {uploadedBase64Images.length > 1 && (
+                        <TouchableOpacity
+                          style={styles.studioOutlineBtn}
+                          disabled={aiAnalyzing || batchAiAnalyzing}
+                          onPress={() => void runBatchCreateSeparateProducts()}
+                        >
+                          <Text style={styles.studioOutlineBtnText}>
+                            {batchAiAnalyzing
+                              ? 'Creating separate products…'
+                              : `📦 Or Batch AI: Create ${uploadedBase64Images.length} Separate Products`}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
                   </View>
-
-                  {uploadedBase64Images.length > 1 && (
-                    <TouchableOpacity
-                      style={styles.batchAiButton}
-                      disabled={aiAnalyzing || batchAiAnalyzing}
-                      onPress={() => void runBatchCreateSeparateProducts()}
-                    >
-                      <Text style={styles.batchAiButtonText}>
-                        {batchAiAnalyzing
-                          ? 'Creating separate products…'
-                          : `📦 Batch AI: Create ${uploadedBase64Images.length} Separate Products`}
-                      </Text>
-                    </TouchableOpacity>
-                  )}
 
                   {uploadedPhotoUris.length > 0 && (
                     <ScrollView horizontal showsHorizontalScrollIndicator={false} style={styles.galleryRow}>
@@ -7558,7 +9122,7 @@ export default function App() {
                                           alignItems: 'center',
                                           justifyContent: 'space-between',
                                           padding: 10,
-                                          backgroundColor: '#FAF7F2',
+                                          backgroundColor: COLORS.sand,
                                         }}
                                         onPress={() =>
                                           setExpandedExpoSizes((prev) => ({
@@ -7568,10 +9132,10 @@ export default function App() {
                                         }
                                       >
                                         <View style={{ flexDirection: 'row', alignItems: 'center', gap: 6 }}>
-                                          <Text style={{ fontWeight: '800', fontSize: 13, color: '#1A332A' }}>
+                                          <Text style={{ fontWeight: '800', fontSize: 13, color: COLORS.ink }}>
                                             Size: {sizeName}
                                           </Text>
-                                          <Text style={{ fontSize: 12, color: '#5C625E' }}>
+                                          <Text style={{ fontSize: 12, color: COLORS.muted }}>
                                             ({colorVariants.length}{' '}
                                             {colorVariants.length === 1 ? 'color' : 'colors'})
                                           </Text>
@@ -7581,12 +9145,12 @@ export default function App() {
                                             style={{
                                               fontSize: 12,
                                               fontWeight: '700',
-                                              color: sizeTotalStock > 0 ? '#1A5937' : '#942C2C',
+                                              color: sizeTotalStock > 0 ? '#1F5E3B' : COLORS.crimson,
                                             }}
                                           >
                                             Total: {sizeTotalStock}
                                           </Text>
-                                          <Text style={{ fontSize: 11, color: '#8C938F', fontWeight: '700' }}>
+                                          <Text style={{ fontSize: 11, color: COLORS.subtle, fontWeight: '700' }}>
                                             {isSizeExpanded ? '▲ Fold' : '▼ Colors'}
                                           </Text>
                                         </View>
@@ -7968,6 +9532,131 @@ export default function App() {
             </Modal>
           </View>
         </Modal>
+
+        {/* Track Order Lookup Modal (matches Web Client Services Track Order) */}
+        <Modal
+          visible={showTrackLookupModal}
+          animationType="slide"
+          onRequestClose={() => setShowTrackLookupModal(false)}
+        >
+          <View style={styles.modalSafe}>
+            <View style={styles.detailHeader}>
+              <TouchableOpacity onPress={() => setShowTrackLookupModal(false)} style={styles.backButton}>
+                <Text style={styles.backText}>‹</Text>
+              </TouchableOpacity>
+              <Text style={styles.detailHeaderTitle}>
+                {language === 'en' ? 'Track Order' : 'ትዕዛዝ ተከታተል'}
+              </Text>
+              <View style={styles.backButton} />
+            </View>
+            <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
+              <Text style={styles.formLabel}>
+                {language === 'en' ? 'Order ID' : 'የትዕዛዝ መለያ'}
+              </Text>
+              <TextInput
+                value={trackOrderIdInput}
+                onChangeText={setTrackOrderIdInput}
+                placeholder="e.g. BL-123456"
+                placeholderTextColor={COLORS.muted}
+                autoCapitalize="characters"
+                style={styles.formInput}
+              />
+              <Text style={styles.formLabel}>
+                {language === 'en' ? 'Customer Phone Number' : 'የደንበኛ ስልክ ቁጥር'}
+              </Text>
+              <TextInput
+                value={trackPhoneInput}
+                onChangeText={setTrackPhoneInput}
+                placeholder="0911..."
+                placeholderTextColor={COLORS.muted}
+                keyboardType="phone-pad"
+                style={styles.formInput}
+              />
+              {trackLookupError ? (
+                <View style={styles.errorBannerBox}>
+                  <Text style={styles.errorBannerText}>{trackLookupError}</Text>
+                </View>
+              ) : null}
+              <TouchableOpacity
+                style={styles.primaryButton}
+                onPress={() => void handleTrackOrderLookup()}
+                disabled={trackLookupLoading}
+              >
+                <Text style={styles.primaryButtonText}>
+                  {trackLookupLoading
+                    ? language === 'en'
+                      ? 'Searching…'
+                      : 'በመፈለግ ላይ…'
+                    : language === 'en'
+                      ? 'Check Order Status'
+                      : 'ሁኔታውን ይመልከቱ'}
+                </Text>
+              </TouchableOpacity>
+
+              {trackLookupResult && (
+                <View style={[styles.guidanceCard, { marginTop: 16 }]}>
+                  <Text style={styles.detailEyebrow}>{trackLookupResult.id}</Text>
+                  <Text style={styles.detailName}>
+                    ETB {trackLookupResult.total.toLocaleString('en-US')}
+                  </Text>
+                  <Text style={styles.staffMeta}>
+                    {trackLookupResult.customerName} · {trackLookupResult.customerPhone}
+                  </Text>
+                  <View style={styles.trackerStepsWrap}>
+                    {(['requested', 'confirmed', 'out-for-delivery', 'completed'] as const).map(
+                      (step, idx) => {
+                        const orderRank =
+                          trackLookupResult.status === 'cancelled'
+                            ? -1
+                            : ['requested', 'confirmed', 'out-for-delivery', 'completed'].indexOf(
+                                trackLookupResult.status,
+                              );
+                        const done = orderRank >= idx;
+                        return (
+                          <View key={`lk-${step}`} style={styles.trackerStepRow}>
+                            <View style={[styles.trackerDot, done && styles.trackerDotActive]} />
+                            <Text style={[styles.trackerStepText, done && styles.trackerStepTextActive]}>
+                              {step === 'requested'
+                                ? t.requested
+                                : step === 'confirmed'
+                                  ? t.confirmed
+                                  : step === 'out-for-delivery'
+                                    ? t.outForDelivery
+                                    : t.completed}
+                            </Text>
+                          </View>
+                        );
+                      },
+                    )}
+                  </View>
+                </View>
+              )}
+
+              {orders.length > 0 && (
+                <View style={{ marginTop: 20 }}>
+                  <Text style={styles.staffSectionTitle}>{t.myOrders}</Text>
+                  {orders.slice(0, 5).map((ord) => (
+                    <TouchableOpacity
+                      key={`lk-ord-${ord.id}`}
+                      style={styles.staffCard}
+                      onPress={() => {
+                        setShowTrackLookupModal(false);
+                        setTrackingOrder(ord);
+                      }}
+                    >
+                      <Text style={styles.staffCardTitle}>
+                        {ord.id} · {ord.status.toUpperCase()} ›
+                      </Text>
+                      <Text style={styles.staffMeta}>
+                        ETB {ord.total.toLocaleString('en-US')} · {ord.customerPhone}
+                      </Text>
+                    </TouchableOpacity>
+                  ))}
+                </View>
+              )}
+            </ScrollView>
+          </View>
+        </Modal>
       </View>
     </GestureHandlerRootView>
   );
@@ -7975,34 +9664,51 @@ export default function App() {
 
 const styles = StyleSheet.create({
   gestureRoot: { flex: 1 },
-  safe: { flex: 1, backgroundColor: COLORS.ivory, paddingTop: TOP_INSET },
+  safe: { flex: 1, backgroundColor: COLORS.white, paddingTop: TOP_INSET },
   header: {
     paddingHorizontal: 14,
     paddingVertical: 10,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    backgroundColor: COLORS.white,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.line,
   },
   brand: { flex: 1, flexDirection: 'row', alignItems: 'center', marginRight: 8 },
   brandMark: {
-    width: 36,
-    height: 36,
-    borderRadius: 12,
+    width: 34,
+    height: 34,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: '#E4DDD2',
+    borderColor: COLORS.lineStrong,
     padding: 2,
     alignItems: 'center',
     justifyContent: 'center',
-    marginRight: 9,
+    marginRight: 8,
     overflow: 'hidden',
   },
   brandLogoImage: {
     width: '100%',
     height: '100%',
-    borderRadius: 9,
+  },
+  brandWordmarkImage: {
+    width: 96,
+    height: 28,
+  },
+  brandDivider: {
+    width: 1,
+    height: 16,
+    backgroundColor: COLORS.lineStrong,
+    marginHorizontal: 8,
+  },
+  brandOnlineLabel: {
+    fontSize: 9,
+    fontWeight: '700',
+    letterSpacing: 1.4,
+    color: COLORS.muted,
+    flexShrink: 1,
   },
   splashOverlay: {
     flex: 1,
@@ -8019,12 +9725,12 @@ const styles = StyleSheet.create({
     marginTop: 10,
     fontSize: 18,
     fontWeight: '800',
-    color: '#F59342',
-    letterSpacing: 0.3,
+    color: COLORS.ink,
+    letterSpacing: 0.4,
   },
   splashTitleAccent: {
     fontWeight: '700',
-    color: COLORS.ink,
+    color: COLORS.crimson,
   },
   splashSub: {
     marginTop: 5,
@@ -8033,105 +9739,285 @@ const styles = StyleSheet.create({
     color: COLORS.muted,
     textAlign: 'center',
   },
-  brandMarkText: { color: COLORS.ivory, fontSize: 18, fontWeight: '900' },
+  brandMarkText: { color: COLORS.white, fontSize: 18, fontWeight: '900' },
   brandMarkDot: {
     width: 7,
     height: 7,
     borderRadius: 4,
-    backgroundColor: COLORS.terracotta,
+    backgroundColor: COLORS.crimson,
     position: 'absolute',
     bottom: 5,
     right: 5,
   },
-  brandName: { color: '#F59342', fontSize: 15, fontWeight: '800', letterSpacing: -0.2 },
+  brandName: { color: COLORS.ink, fontSize: 15, fontWeight: '800', letterSpacing: -0.2 },
   brandSub: { color: COLORS.muted, fontSize: 10, fontWeight: '500', marginTop: 1 },
   headerActions: { flexDirection: 'row', alignItems: 'center', gap: 6, flexShrink: 0 },
   langSwitch: {
     flexDirection: 'row',
     backgroundColor: COLORS.sand,
-    borderRadius: 12,
+    borderRadius: 2,
     padding: 3,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
   },
   langOption: {
-    minHeight: 34,
-    minWidth: 36,
-    borderRadius: 9,
-    paddingHorizontal: 9,
+    minHeight: 32,
+    minWidth: 34,
+    borderRadius: 2,
+    paddingHorizontal: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  langOptionActive: { backgroundColor: COLORS.forest },
+  langOptionActive: { backgroundColor: COLORS.ink },
   languageText: { color: COLORS.ink, fontWeight: '700', fontSize: 12 },
   languageTextActive: { color: COLORS.white },
-  staffChipButton: {
-    minHeight: 40,
-    paddingHorizontal: 13,
-    borderRadius: 12,
+  langToggleBtn: {
+    minHeight: 34,
+    minWidth: 40,
+    paddingHorizontal: 10,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  staffChipText: { color: COLORS.forest, fontSize: 12, fontWeight: '800' },
-  content: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 32 },
-  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 14 },
-  searchBox: {
-    flex: 1,
-    minHeight: 44,
-    borderRadius: 12,
-    backgroundColor: COLORS.white,
+  studioHeaderBtn: {
+    minHeight: 34,
+    paddingHorizontal: 9,
+    borderRadius: 2,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  studioHeaderBtnText: {
+    color: COLORS.ink,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  bagHeaderBtn: {
+    minHeight: 34,
+    paddingHorizontal: 10,
+    borderRadius: 2,
+    backgroundColor: COLORS.ink,
     flexDirection: 'row',
     alignItems: 'center',
-    paddingHorizontal: 12,
+    gap: 5,
   },
-  searchInput: { flex: 1, color: COLORS.ink, fontSize: 13 },
-  clearSearchBtn: {
-    width: 24,
-    height: 24,
-    borderRadius: 12,
+  bagHeaderBtnText: {
+    color: COLORS.white,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  staffChipButton: {
+    minHeight: 36,
+    paddingHorizontal: 12,
+    borderRadius: 2,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  staffChipText: { color: COLORS.ink, fontSize: 12, fontWeight: '800' },
+
+  /* Top Promo Bar */
+  promoBanner: {
+    backgroundColor: COLORS.ink,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+  },
+  promoBannerContent: {
+    flex: 1,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'center',
+    gap: 6,
+    flexWrap: 'wrap',
+  },
+  promoBannerText: {
+    color: COLORS.white,
+    fontSize: 11,
+    fontWeight: '600',
+    letterSpacing: 0.2,
+  },
+  promoBadgePill: {
+    backgroundColor: COLORS.crimson,
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+    borderRadius: 2,
+  },
+  promoBadgePillText: {
+    color: COLORS.white,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  promoCloseBtn: {
+    paddingHorizontal: 6,
+    paddingVertical: 2,
+  },
+  promoCloseText: {
+    color: '#B5B5B0',
+    fontSize: 16,
+    fontWeight: '700',
+  },
+
+  /* Main Scroll Content */
+  content: { paddingHorizontal: 14, paddingTop: 0, paddingBottom: 32 },
+
+  /* Top Department Underline Tabs */
+  deptUnderlineBar: {
+    flexDirection: 'row',
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    backgroundColor: COLORS.white,
+    marginHorizontal: -14,
+    paddingHorizontal: 14,
+  },
+  deptUnderlineTab: {
+    flex: 1,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingVertical: 11,
+    position: 'relative',
+  },
+  deptUnderlineText: {
+    fontSize: 12,
+    fontWeight: '600',
+    color: COLORS.muted,
+  },
+  deptUnderlineTextActive: {
+    fontWeight: '800',
+    color: COLORS.ink,
+  },
+  deptUnderlineIndicator: {
+    position: 'absolute',
+    left: 6,
+    right: 6,
+    bottom: 0,
+    height: 2,
+    backgroundColor: COLORS.ink,
+  },
+
+  /* Search & Trending Strip */
+  discoveryWrap: {
+    paddingTop: 10,
+    paddingBottom: 8,
+  },
+  searchRow: { flexDirection: 'row', alignItems: 'center', gap: 6, marginBottom: 8 },
+  searchBox: {
+    flex: 1,
+    minHeight: 40,
+    borderRadius: 2,
     backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    flexDirection: 'row',
+    alignItems: 'center',
+    paddingHorizontal: 10,
+  },
+  searchInput: { flex: 1, color: COLORS.ink, fontSize: 12.5, paddingVertical: 6 },
+  clearSearchBtn: {
+    width: 22,
+    height: 22,
+    borderRadius: 11,
+    backgroundColor: COLORS.surfaceAlt,
     alignItems: 'center',
     justifyContent: 'center',
   },
   clearSearchText: { color: COLORS.ink, fontSize: 16, fontWeight: '700', marginTop: -1 },
+  cameraInlineBtn: {
+    width: 30,
+    height: 30,
+    borderRadius: 2,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginLeft: 6,
+  },
+  cameraInlineText: { fontSize: 14 },
   cameraTriggerBtn: {
-    minHeight: 44,
-    paddingHorizontal: 11,
-    borderRadius: 12,
-    backgroundColor: COLORS.forest,
+    minHeight: 40,
+    paddingHorizontal: 10,
+    borderRadius: 2,
+    backgroundColor: COLORS.ink,
     alignItems: 'center',
     justifyContent: 'center',
   },
   cameraTriggerText: { color: COLORS.white, fontSize: 11, fontWeight: '800' },
   filterTriggerBtn: {
-    minHeight: 44,
-    paddingHorizontal: 11,
-    borderRadius: 12,
+    minHeight: 40,
+    paddingHorizontal: 12,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  filterTriggerActive: { backgroundColor: COLORS.terracotta, borderColor: COLORS.terracotta },
+  filterTriggerActive: { backgroundColor: COLORS.ink, borderColor: COLORS.ink },
   filterTriggerText: { color: COLORS.ink, fontSize: 11, fontWeight: '700' },
   filterTriggerTextActive: { color: COLORS.white },
+  trendingStrip: {
+    marginBottom: 4,
+  },
+  flashChipBtn: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.crimsonBorder,
+    backgroundColor: COLORS.crimsonSoft,
+    marginRight: 6,
+  },
+  flashChipBtnActive: {
+    backgroundColor: COLORS.crimson,
+    borderColor: COLORS.crimson,
+  },
+  flashChipText: {
+    color: COLORS.crimson,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  flashChipTextActive: {
+    color: COLORS.white,
+  },
+  trendingChip: {
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    backgroundColor: COLORS.sand,
+    marginRight: 6,
+  },
+  trendingChipText: {
+    color: COLORS.muted,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+
+  /* Filter Panel */
   filterPanel: {
     backgroundColor: COLORS.white,
-    borderRadius: 16,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 12,
-    marginBottom: 16,
+    marginBottom: 14,
   },
   filterPanelHead: { flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center', marginBottom: 6 },
-  filterPanelTitle: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
-  resetFilterLink: { color: COLORS.terracotta, fontSize: 12, fontWeight: '700' },
+  filterPanelTitle: { color: COLORS.ink, fontSize: 12, fontWeight: '800', letterSpacing: 0.4, textTransform: 'uppercase' },
+  resetFilterLink: { color: COLORS.crimson, fontSize: 11, fontWeight: '700' },
   filterSubLabel: { color: COLORS.muted, fontSize: 11, fontWeight: '700', marginTop: 8, marginBottom: 5 },
   miniChipRow: { marginBottom: 4 },
   miniChip: {
@@ -8140,22 +10026,157 @@ const styles = StyleSheet.create({
     gap: 5,
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 9,
+    borderRadius: 2,
     borderWidth: 1,
-    borderColor: COLORS.line,
-    backgroundColor: COLORS.ivory,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.white,
     marginRight: 6,
   },
-  miniChipActive: { backgroundColor: COLORS.forest, borderColor: COLORS.forest },
+  miniChipActive: { backgroundColor: COLORS.ink, borderColor: COLORS.ink },
   miniChipText: { color: COLORS.ink, fontSize: 11, fontWeight: '600' },
   miniChipTextActive: { color: COLORS.white },
   miniDot: { width: 10, height: 10, borderRadius: 5, borderWidth: 1, borderColor: 'rgba(0,0,0,0.2)' },
-  tibebStrip: { flexDirection: 'row', height: 5, width: '100%' },
+  tibebStrip: { flexDirection: 'row', height: 4, width: '100%' },
   tibebSegment: { height: '100%' },
-  banner: { borderRadius: 22, backgroundColor: COLORS.forest, overflow: 'hidden', marginBottom: 20 },
+
+  /* Wishlist Header */
+  wishlistBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    paddingVertical: 12,
+    marginBottom: 14,
+  },
+  wishlistEyebrow: {
+    color: COLORS.crimson,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 1.2,
+    marginBottom: 2,
+  },
+  wishlistBackBtn: {
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    borderRadius: 2,
+  },
+  wishlistBackText: {
+    color: COLORS.ink,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+
+  /* Full-Bleed Editorial Hero + 2x2 Service Grid */
+  heroSection: {
+    marginBottom: 16,
+  },
+  banner: {
+    height: 290,
+    borderRadius: 2,
+    backgroundColor: COLORS.ink,
+    overflow: 'hidden',
+    position: 'relative',
+  },
+  heroScrimOverlay: {
+    position: 'absolute',
+    top: 0,
+    right: 0,
+    bottom: 0,
+    left: 0,
+    backgroundColor: 'rgba(17, 17, 17, 0.46)',
+  },
+  heroOverlayContent: {
+    flex: 1,
+    justifyContent: 'space-between',
+    padding: 18,
+  },
+  heroWhiteCtaBtn: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    borderRadius: 2,
+    marginTop: 12,
+  },
+  heroWhiteCtaText: {
+    color: COLORS.ink,
+    fontSize: 11,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+  },
+  heroBottomNav: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+  },
+  heroBarsRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 6,
+  },
+  heroBar: {
+    width: 16,
+    height: 2,
+    backgroundColor: 'rgba(255,255,255,0.45)',
+  },
+  heroBarActive: {
+    width: 32,
+    backgroundColor: COLORS.white,
+  },
+  heroArrowBtn: {
+    width: 28,
+    height: 28,
+    borderRadius: 14,
+    backgroundColor: 'rgba(255,255,255,0.2)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  heroArrowText: {
+    color: COLORS.white,
+    fontSize: 18,
+    fontWeight: '700',
+    marginTop: -2,
+  },
+  serviceGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    borderWidth: 1,
+    borderTopWidth: 0,
+    borderColor: COLORS.line,
+    backgroundColor: COLORS.white,
+  },
+  serviceCell: {
+    width: '50%',
+    paddingVertical: 10,
+    paddingHorizontal: 12,
+  },
+  serviceCellBorderRight: {
+    borderRightWidth: 1,
+    borderRightColor: COLORS.line,
+  },
+  serviceCellBorderBottom: {
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+  },
+  serviceTitle: {
+    color: COLORS.ink,
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  serviceSub: {
+    color: COLORS.muted,
+    fontSize: 10.5,
+    marginTop: 2,
+  },
+
+  /* Legacy Hero Styles Retained for Compatibility */
   bannerBody: { flexDirection: 'row', alignItems: 'center', padding: 18, gap: 12 },
   bannerCopy: { flex: 1 },
-  bannerTop: { color: '#E5B899', fontSize: 11, fontWeight: '600', marginBottom: 8 },
+  bannerTop: { color: '#D4D4CE', fontSize: 11, fontWeight: '600', marginBottom: 8 },
   bannerTitle: {
     color: COLORS.white,
     fontSize: 27,
@@ -8163,12 +10184,12 @@ const styles = StyleSheet.create({
     lineHeight: 33,
     fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
   },
-  bannerText: { color: '#D8E1DC', fontSize: 13, marginTop: 10, lineHeight: 20 },
+  bannerText: { color: '#E5E5E0', fontSize: 13, marginTop: 10, lineHeight: 20 },
   bannerButton: {
     alignSelf: 'flex-start',
     minHeight: 42,
-    backgroundColor: COLORS.terracotta,
-    borderRadius: 12,
+    backgroundColor: COLORS.ink,
+    borderRadius: 2,
     paddingHorizontal: 18,
     paddingVertical: 10,
     justifyContent: 'center',
@@ -8176,46 +10197,244 @@ const styles = StyleSheet.create({
   bannerButtonText: { color: COLORS.white, fontSize: 13, fontWeight: '700' },
   heroLookbookCard: {
     width: 108,
-    backgroundColor: COLORS.ivory,
-    borderRadius: 14,
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
     padding: 5,
-    transform: [{ rotate: '2deg' }],
   },
-  heroLookbookImage: { width: '100%', height: 108, borderRadius: 10 },
+  heroLookbookImage: { width: '100%', height: 108, borderRadius: 2 },
   heroLookbookCaption: { paddingTop: 6, paddingBottom: 3, paddingHorizontal: 3 },
   heroLookbookName: { color: COLORS.ink, fontSize: 11, fontWeight: '700' },
-  heroLookbookPrice: { color: COLORS.terracotta, fontSize: 11, fontWeight: '800', marginTop: 1 },
+  heroLookbookPrice: { color: COLORS.crimson, fontSize: 11, fontWeight: '800', marginTop: 1 },
+  promoSlideBadge: {
+    alignSelf: 'flex-start',
+    backgroundColor: COLORS.crimson,
+    paddingHorizontal: 8,
+    paddingVertical: 3,
+    borderRadius: 2,
+    marginBottom: 8,
+  },
+  promoSlideBadgeText: {
+    color: COLORS.white,
+    fontSize: 9.5,
+    fontWeight: '800',
+    letterSpacing: 0.8,
+  },
+  bannerTitleCompact: {
+    color: COLORS.white,
+    fontSize: 23,
+    fontWeight: '700',
+    lineHeight: 28,
+    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
+  },
+  bannerTextCompact: {
+    color: 'rgba(255,255,255,0.86)',
+    fontSize: 12,
+    marginTop: 6,
+    lineHeight: 17,
+  },
+  bannerEditorialCopy: { paddingHorizontal: 18, paddingTop: 18, paddingBottom: 16 },
+  bannerButtonsRow: { flexDirection: 'column', alignItems: 'flex-start', gap: 10, marginTop: 16 },
+  bannerSecondaryButton: {
+    minHeight: 40,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.35)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 16,
+    paddingVertical: 10,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  bannerSecondaryText: { color: COLORS.white, fontSize: 12, fontWeight: '700' },
+  bannerHeroFullImage: { width: '100%', height: 215, backgroundColor: COLORS.ink },
+  bannerButtonsRowHorizontal: { flexDirection: 'row', alignItems: 'center', gap: 8, marginTop: 12 },
+  bannerSecondaryButtonHorizontal: {
+    minHeight: 40,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.35)',
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    paddingHorizontal: 14,
+    justifyContent: 'center',
+    alignItems: 'center',
+  },
+  bannerHeroCompactImage: { width: '100%', height: 155, backgroundColor: COLORS.ink },
+  heroDotsRow: {
+    flexDirection: 'row',
+    justifyContent: 'center',
+    alignItems: 'center',
+    gap: 6,
+    paddingVertical: 8,
+    backgroundColor: COLORS.ink,
+  },
+  heroDot: { width: 7, height: 7, borderRadius: 4, backgroundColor: 'rgba(255,255,255,0.35)' },
+  heroDotActive: { width: 18, backgroundColor: COLORS.crimson },
+
+  /* Category Story Rail */
   categoryWrap: { marginBottom: 14 },
-  manageCatsLink: { color: COLORS.terracotta, fontSize: 12, fontWeight: '700' },
+  categoryHeadingCaps: {
+    color: COLORS.muted,
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 1.1,
+    textTransform: 'uppercase',
+  },
+  manageCatsLink: { color: COLORS.ink, fontSize: 11.5, fontWeight: '700' },
+  circularCatRow: { marginTop: 8, marginBottom: 6 },
+  circularCatItem: { alignItems: 'center', marginRight: 14, width: 66 },
+  circularCatBubble: {
+    width: 58,
+    height: 58,
+    borderRadius: 29,
+    backgroundColor: COLORS.sand,
+    borderWidth: 1.5,
+    borderColor: COLORS.lineStrong,
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginBottom: 5,
+    overflow: 'hidden',
+  },
+  circularCatBubbleActive: {
+    borderColor: COLORS.ink,
+    backgroundColor: COLORS.ink,
+  },
+  circularCatBubbleActivePhoto: {
+    borderColor: COLORS.crimson,
+    borderWidth: 2,
+  },
+  circularCatPhoto: {
+    width: '100%',
+    height: '100%',
+  },
+  circularAllText: { fontSize: 11, fontWeight: '800', color: COLORS.ink },
+  circularAllTextActive: { color: COLORS.white },
+  circularCatEmoji: { fontSize: 22 },
+  circularCatLabel: { fontSize: 10.5, fontWeight: '600', color: COLORS.muted, textAlign: 'center' },
+  circularCatLabelActive: { color: COLORS.crimson, fontWeight: '800' },
+
+  /* Flash Drops Countdown Band */
+  flashSectionBox: {
+    backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 2,
+    padding: 12,
+    marginBottom: 18,
+  },
+  flashHeadRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 8,
+    marginBottom: 8,
+  },
+  countdownBadge: {
+    backgroundColor: COLORS.ink,
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 2,
+  },
+  countdownText: {
+    color: COLORS.white,
+    fontSize: 10.5,
+    fontWeight: '800',
+    letterSpacing: 0.4,
+  },
+  flashRailCard: {
+    width: 152,
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    marginRight: 10,
+    overflow: 'hidden',
+  },
+  flashRailPhotoWrap: {
+    width: '100%',
+    height: 162,
+    backgroundColor: COLORS.surfaceAlt,
+    position: 'relative',
+  },
+  crimsonBadgeTag: {
+    position: 'absolute',
+    top: 6,
+    left: 6,
+    backgroundColor: COLORS.crimson,
+    paddingHorizontal: 6,
+    paddingVertical: 2.5,
+    borderRadius: 2,
+  },
+  flashGridCard: {
+    width: '48.5%',
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    overflow: 'hidden',
+    marginBottom: 12,
+  },
+  flashPhotoWrap: { position: 'relative', width: '100%', height: 116, backgroundColor: COLORS.sand },
+  flashGridImage: { width: '100%', height: '100%' },
+
+  /* Recently Viewed & Featured */
   featuredStrip: { marginBottom: 20 },
   featuredRow: { marginTop: 6 },
   featuredCard: {
     width: 140,
     backgroundColor: COLORS.white,
-    borderRadius: 16,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 8,
     marginRight: 10,
   },
-  featuredImage: { width: '100%', height: 104, borderRadius: 11, backgroundColor: COLORS.sand },
-  featuredName: { color: COLORS.ink, fontSize: 13, fontWeight: '700', marginTop: 8 },
-  featuredPrice: { color: COLORS.forest, fontSize: 12, fontWeight: '800', marginTop: 2 },
-  sectionTitle: { color: COLORS.ink, fontSize: 17, fontWeight: '800' },
-  chipRow: { marginTop: 10, marginBottom: 16 },
-  chip: {
-    minHeight: 40,
-    paddingHorizontal: 16,
-    paddingVertical: 9,
+  featuredImage: { width: '100%', height: 112, borderRadius: 2, backgroundColor: COLORS.sand },
+  featuredName: { color: COLORS.ink, fontSize: 12.5, fontWeight: '700', marginTop: 8 },
+  featuredPrice: { color: COLORS.ink, fontSize: 12, fontWeight: '800', marginTop: 2 },
+  sectionTitle: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
+  sectionTitleSerif: {
+    color: COLORS.ink,
+    fontSize: 20,
+    fontWeight: '700',
+    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
+  },
+  feedHeadingRow: {
+    flexDirection: 'row',
+    alignItems: 'flex-end',
+    justifyContent: 'space-between',
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    paddingBottom: 8,
+    marginBottom: 12,
+  },
+  clearInlineBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
-    borderRadius: 12,
+  },
+  clearInlineText: {
+    color: COLORS.crimson,
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  feedSubtitle: { color: COLORS.muted, fontSize: 11, marginTop: 2, marginBottom: 4 },
+  chipRow: { marginTop: 10, marginBottom: 14 },
+  chip: {
+    minHeight: 38,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
     marginRight: 8,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     justifyContent: 'center',
   },
-  chipActive: { backgroundColor: COLORS.forest, borderColor: COLORS.forest },
-  chipText: { color: COLORS.ink, fontSize: 13, fontWeight: '600' },
+  chipActive: { backgroundColor: COLORS.ink, borderColor: COLORS.ink },
+  chipText: { color: COLORS.ink, fontSize: 12.5, fontWeight: '600' },
   chipTextActive: { color: COLORS.white },
   listHeading: {
     flexDirection: 'row',
@@ -8223,20 +10442,23 @@ const styles = StyleSheet.create({
     alignItems: 'center',
     marginBottom: 8,
   },
-  countText: { color: COLORS.muted, fontSize: 12, fontWeight: '600' },
+  countText: { color: COLORS.muted, fontSize: 11.5, fontWeight: '600' },
+
+  /* Editorial 2-Column Product Cards */
   grid: { flexDirection: 'row', flexWrap: 'wrap', justifyContent: 'space-between' },
   card: {
-    width: '48.5%',
+    width: '48.6%',
     backgroundColor: COLORS.white,
-    borderRadius: 18,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
-    padding: 9,
-    marginBottom: 14,
+    padding: 8,
+    marginBottom: 12,
   },
   productPhoto: {
-    height: 144,
-    borderRadius: 13,
+    height: 176,
+    borderRadius: 2,
+    backgroundColor: COLORS.sand,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -8245,26 +10467,25 @@ const styles = StyleSheet.create({
   productRealPhoto: {
     width: '100%',
     height: '100%',
-    borderRadius: 13,
   },
   badgeTag: {
     position: 'absolute',
-    top: 7,
-    left: 7,
-    backgroundColor: 'rgba(26, 51, 42, 0.90)',
-    borderRadius: 7,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    top: 6,
+    left: 6,
+    backgroundColor: 'rgba(17, 17, 17, 0.88)',
+    borderRadius: 2,
+    paddingHorizontal: 6,
+    paddingVertical: 2.5,
   },
   badgeTagBottom: {
     position: 'absolute',
-    bottom: 7,
-    left: 7,
-    borderRadius: 7,
-    paddingHorizontal: 7,
-    paddingVertical: 3,
+    bottom: 6,
+    left: 6,
+    borderRadius: 2,
+    paddingHorizontal: 6,
+    paddingVertical: 2.5,
   },
-  badgeTagText: { color: COLORS.white, fontSize: 9, fontWeight: '800' },
+  badgeTagText: { color: COLORS.white, fontSize: 9, fontWeight: '800', letterSpacing: 0.4 },
   placardWrap: {
     width: '100%',
     height: '100%',
@@ -8276,8 +10497,7 @@ const styles = StyleSheet.create({
   placardHairline: {
     width: 34,
     height: 3,
-    borderRadius: 2,
-    backgroundColor: COLORS.terracotta,
+    backgroundColor: COLORS.crimson,
     opacity: 0.7,
   },
   placardDept: { color: COLORS.muted, fontSize: 9, fontWeight: '800', letterSpacing: 1.2 },
@@ -8285,24 +10505,24 @@ const styles = StyleSheet.create({
     width: 54,
     height: 54,
     borderRadius: 27,
-    backgroundColor: COLORS.ivory,
+    backgroundColor: COLORS.white,
     borderWidth: 1.5,
     borderColor: COLORS.line,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  placardMonogram: { color: COLORS.forest, fontSize: 17, fontWeight: '900', letterSpacing: 1 },
+  placardMonogram: { color: COLORS.ink, fontSize: 17, fontWeight: '900', letterSpacing: 1 },
   placardMonogramLarge: {
     width: 96,
     height: 96,
     borderRadius: 48,
-    backgroundColor: COLORS.ivory,
+    backgroundColor: COLORS.white,
     borderWidth: 2,
     borderColor: COLORS.line,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  placardMonogramLargeText: { color: COLORS.forest, fontSize: 30, fontWeight: '900', letterSpacing: 2 },
+  placardMonogramLargeText: { color: COLORS.ink, fontSize: 30, fontWeight: '900', letterSpacing: 2 },
   placardNote: { color: COLORS.muted, fontSize: 8, letterSpacing: 0.9, fontWeight: '700' },
   photoTapArea: {
     position: 'absolute',
@@ -8312,63 +10532,133 @@ const styles = StyleSheet.create({
     left: 0,
     alignItems: 'center',
     justifyContent: 'center',
-    borderRadius: 13,
   },
   heartButton: {
     position: 'absolute',
-    top: 7,
-    right: 7,
-    width: 34,
-    height: 34,
-    borderRadius: 17,
-    backgroundColor: 'rgba(250, 247, 242, 0.94)',
+    top: 6,
+    right: 6,
+    width: 30,
+    height: 30,
+    borderRadius: 15,
+    backgroundColor: 'rgba(255, 255, 255, 0.92)',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  heartText: { color: COLORS.ink, fontSize: 16 },
-  heartTextActive: { color: COLORS.terracotta },
-  productName: { color: COLORS.ink, fontSize: 13, fontWeight: '700', marginTop: 4, minHeight: 34 },
-  swatchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 6 },
-  cardSwatchDot: { width: 12, height: 12, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(0,0,0,0.2)' },
+  heartText: { color: COLORS.ink, fontSize: 15 },
+  heartTextActive: { color: COLORS.crimson },
+  cardMetaTopRow: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 4,
+    marginTop: 7,
+  },
+  cardMetaSource: { flex: 1, color: COLORS.subtle, fontSize: 10, fontWeight: '600' },
+  cardSizeSummary: { color: COLORS.muted, fontSize: 10, fontWeight: '600' },
+  productName: { color: COLORS.ink, fontSize: 12.5, fontWeight: '700', marginTop: 3, minHeight: 33 },
+  swatchRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 5 },
+  cardSwatchDot: { width: 11, height: 11, borderRadius: 6, borderWidth: 1, borderColor: 'rgba(0,0,0,0.2)' },
   ratingMini: { color: COLORS.ink, fontSize: 10, fontWeight: '700' },
   cardBottom: {
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    marginTop: 8,
-    paddingTop: 8,
+    marginTop: 7,
+    paddingTop: 7,
     borderTopWidth: 1,
-    borderTopColor: '#F1EDE6',
+    borderTopColor: COLORS.line,
   },
-  price: { color: COLORS.forest, fontSize: 13, fontWeight: '800' },
+  price: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  strikePrice: { color: COLORS.subtle, fontSize: 10.5, textDecorationLine: 'line-through' },
+  cardActionsRow: { flexDirection: 'row', gap: 5, marginTop: 8 },
+  cardCompareSquare: {
+    width: 34,
+    height: 34,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  cardComparePill: {
+    flex: 1,
+    minHeight: 34,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 4,
+  },
+  cardComparePillActive: { backgroundColor: COLORS.ink, borderColor: COLORS.ink },
+  cardComparePillText: { color: COLORS.ink, fontSize: 12, fontWeight: '700' },
+  cardComparePillTextActive: { color: COLORS.white },
+  cardQuickAddPill: {
+    flex: 1,
+    minHeight: 34,
+    borderRadius: 2,
+    backgroundColor: COLORS.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  cardQuickAddPillText: { color: COLORS.white, fontSize: 10.5, fontWeight: '800' },
+  cardNotifyPill: {
+    flex: 1,
+    minHeight: 34,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.ink,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 6,
+  },
+  cardNotifyPillText: { color: COLORS.ink, fontSize: 10.5, fontWeight: '800' },
   addButton: {
     width: 34,
     height: 34,
-    borderRadius: 10,
-    backgroundColor: COLORS.terracotta,
+    borderRadius: 2,
+    backgroundColor: COLORS.ink,
     alignItems: 'center',
     justifyContent: 'center',
   },
   addButtonText: { color: COLORS.white, fontSize: 19, fontWeight: '700', marginTop: -2 },
+  cardBrandText: {
+    color: COLORS.crimson,
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.7,
+    textTransform: 'uppercase',
+    marginTop: 7,
+    marginBottom: -4,
+  },
+  brandNameAccent: { color: COLORS.ink, fontWeight: '700' },
+
+  /* Empty States */
   emptyBox: {
-    backgroundColor: COLORS.white,
-    borderRadius: 18,
+    backgroundColor: COLORS.sand,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
-    padding: 28,
+    padding: 26,
     alignItems: 'center',
     marginBottom: 15,
   },
   emptyBadge: {
-    width: 52,
-    height: 52,
-    borderRadius: 26,
-    backgroundColor: COLORS.sand,
+    width: 48,
+    height: 48,
+    borderRadius: 24,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.line,
     alignItems: 'center',
     justifyContent: 'center',
-    marginBottom: 12,
+    marginBottom: 10,
   },
-  emptyIcon: { fontSize: 24, color: COLORS.terracotta },
+  emptyIcon: { fontSize: 22, color: COLORS.crimson },
   emptyText: { color: COLORS.muted, textAlign: 'center', fontSize: 13, lineHeight: 19 },
   demoNote: {
     color: COLORS.muted,
@@ -8378,72 +10668,376 @@ const styles = StyleSheet.create({
     marginTop: 10,
     marginBottom: 14,
   },
+
+  /* Sticky View Bag Bar */
+  stickyBagBarWrap: {
+    paddingHorizontal: 12,
+    paddingVertical: 7,
+    backgroundColor: 'rgba(255,255,255,0.96)',
+    borderTopWidth: 1,
+    borderTopColor: COLORS.line,
+  },
+  stickyBagBar: {
+    backgroundColor: COLORS.ink,
+    borderRadius: 2,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  stickyBagIconTile: {
+    width: 30,
+    height: 30,
+    borderRadius: 2,
+    backgroundColor: 'rgba(255,255,255,0.14)',
+    alignItems: 'center',
+    justifyContent: 'center',
+  },
+  stickyBagTitle: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  stickyBagSub: {
+    color: '#D4D4CE',
+    fontSize: 10,
+    marginTop: 1,
+  },
+  stickyBagCta: {
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 10,
+    paddingVertical: 6,
+    borderRadius: 2,
+  },
+  stickyBagCtaText: {
+    color: COLORS.ink,
+    fontSize: 10.5,
+    fontWeight: '900',
+    letterSpacing: 0.4,
+  },
+
+  /* 5-Tab Mobile Bottom Bar */
   bottomBar: {
     flexDirection: 'row',
     borderTopWidth: 1,
     borderTopColor: COLORS.line,
     backgroundColor: COLORS.white,
     paddingBottom: Platform.OS === 'ios' ? 6 : 8,
-    paddingTop: 8,
+    paddingTop: 7,
   },
   bottomTab: {
     flex: 1,
-    minHeight: 48,
+    minHeight: 46,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
   },
   tabIconWrap: { position: 'relative', alignItems: 'center', justifyContent: 'center' },
-  bottomHeartGlyph: { fontSize: 20, lineHeight: 20, color: COLORS.muted },
+  bottomHeartGlyph: { fontSize: 19, lineHeight: 20, color: COLORS.subtle },
   tabBadge: {
     position: 'absolute',
-    top: -5,
-    right: -11,
+    top: -4,
+    right: -10,
     minWidth: 16,
     height: 16,
     borderRadius: 8,
-    backgroundColor: COLORS.terracotta,
+    backgroundColor: COLORS.crimson,
     alignItems: 'center',
     justifyContent: 'center',
     paddingHorizontal: 3,
   },
   tabBadgeText: { color: COLORS.white, fontSize: 9, fontWeight: '800' },
-  bottomTabLabel: { fontSize: 11, fontWeight: '600', color: COLORS.muted, marginTop: 4 },
-  bottomTabActiveText: { color: COLORS.forest, fontWeight: '800' },
+  bottomTabLabel: { fontSize: 10, fontWeight: '600', color: COLORS.subtle, marginTop: 3 },
+  bottomTabActiveText: { color: COLORS.ink, fontWeight: '800' },
   bottomActiveIndicator: {
     position: 'absolute',
-    top: -8,
-    width: 30,
-    height: 3,
-    borderRadius: 2,
-    backgroundColor: COLORS.terracotta,
+    top: -7,
+    width: 28,
+    height: 2,
+    backgroundColor: COLORS.ink,
   },
-  modalSafe: { flex: 1, backgroundColor: COLORS.ivory, paddingTop: TOP_INSET },
-  detailHeader: {
-    height: 56,
-    paddingHorizontal: 16,
+
+  /* Categories Split-Rail Modal */
+  catDrawerHeader: {
+    paddingHorizontal: 14,
+    paddingTop: 10,
+    paddingBottom: 10,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    backgroundColor: COLORS.white,
+    gap: 10,
+  },
+  catDrawerSearchBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    minHeight: 38,
+    backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
+    paddingHorizontal: 10,
+  },
+  catDrawerBody: {
+    flex: 1,
+    flexDirection: 'row',
+    backgroundColor: COLORS.white,
+  },
+  catRail: {
+    width: 84,
+    backgroundColor: COLORS.sand,
+    borderRightWidth: 1,
+    borderRightColor: COLORS.line,
+    paddingVertical: 4,
+  },
+  catRailBtn: {
+    paddingVertical: 15,
+    paddingHorizontal: 8,
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  catRailBtnActive: {
+    backgroundColor: COLORS.white,
+  },
+  catRailActiveBar: {
+    position: 'absolute',
+    left: 0,
+    top: 8,
+    bottom: 8,
+    width: 3,
+    backgroundColor: COLORS.crimson,
+  },
+  catRailText: {
+    fontSize: 11.5,
+    fontWeight: '600',
+    color: COLORS.muted,
+    textAlign: 'center',
+  },
+  catRailTextActive: {
+    fontWeight: '800',
+    color: COLORS.ink,
+  },
+  catPane: {
+    flex: 1,
+    paddingHorizontal: 12,
+    paddingTop: 12,
+  },
+  catShopAllBanner: {
+    backgroundColor: COLORS.ink,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    borderRadius: 2,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
+    marginBottom: 12,
+  },
+  catShopAllText: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+  catShopAllCount: {
+    color: '#D4D4CE',
+    fontSize: 11,
+    fontWeight: '700',
+  },
+  catViewToggleWrap: {
+    flexDirection: 'row',
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.sand,
+    padding: 2,
+    borderRadius: 2,
+  },
+  catViewToggleBtn: {
+    paddingHorizontal: 8,
+    paddingVertical: 4,
+    borderRadius: 2,
+  },
+  catViewToggleBtnActive: {
+    backgroundColor: COLORS.ink,
+  },
+  catViewToggleText: {
+    fontSize: 10,
+    fontWeight: '700',
+    color: COLORS.muted,
+  },
+  catViewToggleTextActive: {
+    color: COLORS.white,
+  },
+  catGridWrap: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    justifyContent: 'space-between',
+    marginTop: 6,
+  },
+  catGridCard: {
+    width: '31.5%',
+    marginBottom: 14,
+    alignItems: 'center',
+  },
+  catGridPhotoBox: {
+    width: '100%',
+    aspectRatio: 1,
+    backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 2,
+    overflow: 'hidden',
+    alignItems: 'center',
+    justifyContent: 'center',
+    position: 'relative',
+  },
+  catGridPhotoBoxActive: {
+    borderColor: COLORS.crimson,
+    borderWidth: 1.5,
+  },
+  catGridImg: {
+    width: '100%',
+    height: '100%',
+  },
+  catGridCountBadge: {
+    position: 'absolute',
+    right: 3,
+    bottom: 3,
+    backgroundColor: 'rgba(255,255,255,0.95)',
+    paddingHorizontal: 4,
+    paddingVertical: 1,
+    borderRadius: 2,
+  },
+  catGridCountText: {
+    fontSize: 9,
+    fontWeight: '800',
+    color: COLORS.ink,
+  },
+  catGridLabel: {
+    fontSize: 10.5,
+    fontWeight: '700',
+    color: COLORS.ink,
+    textAlign: 'center',
+    marginTop: 5,
+  },
+  catExpandedCard: {
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    backgroundColor: COLORS.white,
+    padding: 10,
+    borderRadius: 2,
+  },
+  catHairlineSection: {
+    marginTop: 12,
+    borderTopWidth: 1,
+    borderTopColor: COLORS.line,
+  },
+  catSubGrid: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    marginTop: 6,
+  },
+  catSubChip: {
+    backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    paddingHorizontal: 9,
+    paddingVertical: 6,
+    borderRadius: 2,
+  },
+  catSubChipText: {
+    color: COLORS.ink,
+    fontSize: 11,
+    fontWeight: '600',
+  },
+
+  /* Auth Server Switcher & Offline Customer Profile */
+  serverPillBox: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+    backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 2,
+    padding: 10,
+    marginBottom: 10,
+  },
+  serverPillText: {
+    color: COLORS.ink,
+    fontSize: 11.5,
+    fontWeight: '800',
+  },
+  serverConfigCard: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
+    padding: 12,
+    marginBottom: 12,
+  },
+  errorBannerBox: {
+    backgroundColor: COLORS.crimsonSoft,
+    borderWidth: 1,
+    borderColor: COLORS.crimsonBorder,
+    borderRadius: 2,
+    padding: 11,
+    marginTop: 10,
+  },
+  errorBannerText: {
+    color: COLORS.crimson,
+    fontSize: 12,
+    fontWeight: '700',
+    lineHeight: 17,
+  },
+  offlineProfileBtn: {
+    marginTop: 10,
+    minHeight: 44,
+    borderWidth: 1,
+    borderColor: COLORS.ink,
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 14,
+  },
+  offlineProfileBtnText: {
+    color: COLORS.ink,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+
+  /* Modals & Product Detail */
+  modalSafe: { flex: 1, backgroundColor: COLORS.white, paddingTop: TOP_INSET },
+  detailHeader: {
+    height: 54,
+    paddingHorizontal: 14,
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.white,
     borderBottomWidth: 1,
     borderBottomColor: COLORS.line,
   },
   backButton: {
-    width: 44,
-    height: 44,
-    borderRadius: 12,
+    width: 40,
+    height: 40,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  backText: { color: COLORS.ink, fontSize: 30, marginTop: -4 },
-  detailHeaderTitle: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
-  detailContent: { padding: 18, paddingBottom: 28 },
+  backText: { color: COLORS.ink, fontSize: 28, marginTop: -3 },
+  detailHeaderTitle: { color: COLORS.ink, fontSize: 15, fontWeight: '800' },
+  detailContent: { padding: 16, paddingBottom: 28 },
   detailPhoto: {
     height: 310,
-    borderRadius: 20,
+    borderRadius: 2,
+    backgroundColor: COLORS.sand,
     alignItems: 'center',
     justifyContent: 'center',
     position: 'relative',
@@ -8464,22 +11058,32 @@ const styles = StyleSheet.create({
     position: 'absolute',
     left: 10,
     bottom: 10,
-    backgroundColor: 'rgba(26, 51, 42, 0.85)',
+    backgroundColor: 'rgba(17, 17, 17, 0.85)',
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 10,
+    borderRadius: 2,
   },
   resetZoomText: { color: COLORS.white, fontSize: 11, fontWeight: '700' },
+  zoomHintBadge: {
+    position: 'absolute',
+    left: 10,
+    top: 10,
+    backgroundColor: 'rgba(17, 17, 17, 0.78)',
+    paddingHorizontal: 9,
+    paddingVertical: 4,
+    borderRadius: 2,
+  },
+  zoomHintText: { color: COLORS.white, fontSize: 10, fontWeight: '700' },
   dotsOverlay: {
     position: 'absolute',
     bottom: 12,
     alignSelf: 'center',
     flexDirection: 'row',
     gap: 5,
-    backgroundColor: 'rgba(31, 36, 33, 0.45)',
+    backgroundColor: 'rgba(17, 17, 17, 0.55)',
     paddingHorizontal: 8,
     paddingVertical: 5,
-    borderRadius: 10,
+    borderRadius: 2,
   },
   galleryDot: { width: 6, height: 6, borderRadius: 3, backgroundColor: 'rgba(255,255,255,0.5)' },
   galleryDotActive: { width: 14, backgroundColor: COLORS.white },
@@ -8487,25 +11091,25 @@ const styles = StyleSheet.create({
     position: 'absolute',
     right: 10,
     bottom: 10,
-    backgroundColor: 'rgba(31, 36, 33, 0.8)',
+    backgroundColor: 'rgba(17, 17, 17, 0.82)',
     paddingHorizontal: 10,
     paddingVertical: 6,
-    borderRadius: 10,
+    borderRadius: 2,
   },
   photoCounterText: { color: COLORS.white, fontSize: 11, fontWeight: '800' },
   galleryRow: { marginTop: 12, marginBottom: 8 },
   galleryThumb: {
-    width: 82,
+    width: 80,
     padding: 4,
     marginRight: 8,
-    borderRadius: 12,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
-    borderWidth: 2,
+    borderWidth: 1.5,
     borderColor: COLORS.line,
     alignItems: 'center',
   },
-  galleryThumbActive: { borderColor: COLORS.terracotta },
-  galleryThumbImage: { width: 68, height: 68, borderRadius: 8, marginRight: 6 },
+  galleryThumbActive: { borderColor: COLORS.ink },
+  galleryThumbImage: { width: 68, height: 68, borderRadius: 2, marginRight: 6 },
   galleryCaption: { color: COLORS.ink, fontSize: 10, marginTop: 4 },
   detailTitleRow: {
     flexDirection: 'row',
@@ -8521,39 +11125,40 @@ const styles = StyleSheet.create({
     letterSpacing: 1.1,
     marginBottom: 4,
   },
-  detailName: { color: COLORS.ink, fontSize: 22, fontWeight: '800' },
+  detailName: { color: COLORS.ink, fontSize: 21, fontWeight: '800' },
+  detailPriceInline: { color: COLORS.ink, fontSize: 18, fontWeight: '900' },
   stockPill: {
-    backgroundColor: '#E7F3EC',
+    backgroundColor: '#EFF7F2',
     paddingHorizontal: 10,
-    paddingVertical: 6,
-    borderRadius: 10,
+    paddingVertical: 5,
+    borderRadius: 2,
     marginTop: 4,
   },
-  stockPillText: { color: '#1A5937', fontSize: 11, fontWeight: '800' },
-  stockPillEmpty: { backgroundColor: '#FAECEC' },
-  stockPillEmptyText: { color: '#942C2C' },
-  detailSizeLabel: { color: COLORS.ink, fontSize: 14, fontWeight: '700', marginTop: 18 },
+  stockPillText: { color: '#1F5E3B', fontSize: 11, fontWeight: '800' },
+  stockPillEmpty: { backgroundColor: COLORS.crimsonSoft },
+  stockPillEmptyText: { color: COLORS.crimson },
+  detailSizeLabel: { color: COLORS.ink, fontSize: 13.5, fontWeight: '800', marginTop: 18 },
   sizeRow: { flexDirection: 'row', flexWrap: 'wrap', marginTop: 10, gap: 8 },
   sizeChip: {
-    minWidth: 52,
-    minHeight: 42,
+    minWidth: 50,
+    minHeight: 40,
     paddingHorizontal: 14,
-    paddingVertical: 9,
-    borderRadius: 12,
+    paddingVertical: 8,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
   colorChip: {
-    minHeight: 42,
+    minHeight: 40,
     paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 12,
+    paddingVertical: 8,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     flexDirection: 'row',
     alignItems: 'center',
     gap: 8,
@@ -8563,18 +11168,18 @@ const styles = StyleSheet.create({
     height: 14,
     borderRadius: 7,
     borderWidth: 1,
-    borderColor: 'rgba(0,0,0,0.18)',
+    borderColor: 'rgba(0,0,0,0.2)',
   },
-  sizeChipActive: { backgroundColor: COLORS.forest, borderColor: COLORS.forest },
+  sizeChipActive: { backgroundColor: COLORS.ink, borderColor: COLORS.ink },
   sizeChipText: { color: COLORS.ink, fontWeight: '700', fontSize: 12 },
   sizeChipTextActive: { color: COLORS.white },
   guidanceCard: {
     backgroundColor: COLORS.white,
-    borderRadius: 14,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 14,
-    marginTop: 16,
+    marginTop: 14,
   },
   guidanceTitle: { color: COLORS.ink, fontSize: 13, fontWeight: '800', marginBottom: 4 },
   detailNote: { color: COLORS.muted, fontSize: 12, lineHeight: 18, marginTop: 6 },
@@ -8582,128 +11187,156 @@ const styles = StyleSheet.create({
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
-    paddingHorizontal: 18,
+    paddingHorizontal: 16,
     paddingVertical: 12,
     backgroundColor: COLORS.white,
     borderTopWidth: 1,
     borderTopColor: COLORS.line,
-    gap: 14,
+    gap: 10,
   },
   detailFooterLabel: { color: COLORS.muted, fontSize: 11, fontWeight: '600' },
-  detailFooterPrice: { color: COLORS.forest, fontSize: 19, fontWeight: '900' },
+  detailFooterPrice: { color: COLORS.ink, fontSize: 18, fontWeight: '900' },
   detailAddButton: {
     flex: 1,
-    minHeight: 48,
-    backgroundColor: COLORS.terracotta,
-    paddingVertical: 13,
-    borderRadius: 13,
+    minHeight: 46,
+    backgroundColor: COLORS.ink,
+    paddingVertical: 12,
+    borderRadius: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  detailAddButtonText: { color: COLORS.white, fontSize: 15, fontWeight: '800' },
-  cartTabContainer: { flex: 1 },
-  cartModalSafe: { flex: 1, backgroundColor: COLORS.ivory, paddingTop: TOP_INSET },
+  detailAddButtonText: { color: COLORS.white, fontSize: 13.5, fontWeight: '800' },
+
+  /* Cart */
+  cartTabContainer: { flex: 1, backgroundColor: COLORS.white },
+  cartModalSafe: { flex: 1, backgroundColor: COLORS.white, paddingTop: TOP_INSET },
   cartHeader: {
-    height: 58,
-    paddingHorizontal: 16,
+    height: 54,
+    paddingHorizontal: 14,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
     borderBottomWidth: 1,
     borderBottomColor: COLORS.line,
   },
-  cartHeaderTitle: { color: COLORS.ink, fontSize: 18, fontWeight: '800' },
-  cartContent: { paddingHorizontal: 18, paddingTop: 14, paddingBottom: 24 },
+  cartSubHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 14,
+    paddingVertical: 11,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    backgroundColor: COLORS.sand,
+  },
+  cartHeaderTitle: { color: COLORS.ink, fontSize: 16, fontWeight: '800' },
+  cartHeaderCount: { color: COLORS.muted, fontSize: 11.5, fontWeight: '700' },
+  cartContent: { paddingHorizontal: 16, paddingTop: 14, paddingBottom: 24 },
   emptyCartBox: { alignItems: 'center', justifyContent: 'center', padding: 24 },
   historyBlock: { marginTop: 22 },
   cartItem: {
     flexDirection: 'row',
     alignItems: 'center',
     backgroundColor: COLORS.white,
-    borderRadius: 16,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 10,
-    marginBottom: 11,
+    marginBottom: 10,
   },
   cartThumb: {
     width: 78,
     height: 86,
-    borderRadius: 12,
+    borderRadius: 2,
+    backgroundColor: COLORS.sand,
     alignItems: 'center',
     justifyContent: 'center',
     overflow: 'hidden',
   },
   cartThumbImage: { width: '100%', height: '100%' },
   cartItemInfo: { flex: 1, marginLeft: 12 },
-  cartItemName: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
+  cartItemName: { color: COLORS.ink, fontSize: 13.5, fontWeight: '800' },
   cartItemMeta: { color: COLORS.muted, fontSize: 11, marginTop: 3 },
-  customNoteTag: { color: COLORS.terracotta, fontSize: 11, fontWeight: '600', marginTop: 3 },
-  cartItemPrice: { color: COLORS.forest, fontSize: 13, fontWeight: '800', marginTop: 4 },
+  customNoteTag: { color: COLORS.crimson, fontSize: 11, fontWeight: '600', marginTop: 3 },
+  cartItemPrice: { color: COLORS.ink, fontSize: 13, fontWeight: '800', marginTop: 4 },
   cartControls: { flexDirection: 'row', alignItems: 'center', marginTop: 8 },
   quantityButton: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: COLORS.ivory,
+    width: 32,
+    height: 32,
+    borderRadius: 2,
+    backgroundColor: COLORS.sand,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  quantityButtonText: { color: COLORS.ink, fontSize: 18, fontWeight: '700' },
+  quantityButtonText: { color: COLORS.ink, fontSize: 17, fontWeight: '700' },
   quantityText: { minWidth: 28, color: COLORS.ink, fontSize: 13, fontWeight: '800', textAlign: 'center' },
   removeButton: { marginLeft: 'auto', paddingHorizontal: 10, paddingVertical: 8 },
-  removeText: { color: '#942C2C', fontSize: 12, fontWeight: '700' },
+  removeText: { color: COLORS.crimson, fontSize: 12, fontWeight: '700' },
   cartFooter: {
-    paddingHorizontal: 18,
-    paddingTop: 14,
-    paddingBottom: 16,
+    paddingHorizontal: 16,
+    paddingTop: 12,
+    paddingBottom: 14,
     backgroundColor: COLORS.white,
     borderTopWidth: 1,
     borderTopColor: COLORS.line,
   },
   cartSubtotalRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' },
-  cartSubtotalLabel: { color: COLORS.ink, fontSize: 15, fontWeight: '700' },
-  cartSubtotalValue: { color: COLORS.forest, fontSize: 18, fontWeight: '900' },
+  cartSubtotalLabel: { color: COLORS.ink, fontSize: 14.5, fontWeight: '700' },
+  cartSubtotalValue: { color: COLORS.ink, fontSize: 18, fontWeight: '900' },
   checkoutNote: { color: COLORS.muted, fontSize: 11, lineHeight: 16, marginTop: 8 },
+
+  /* Forms & Checkout */
   loadingText: { color: COLORS.ink, textAlign: 'center', marginTop: 40, fontSize: 16, fontWeight: '700' },
   loadingBox: { alignItems: 'center', justifyContent: 'center', paddingVertical: 20, gap: 8 },
-  visualSearchPreview: { width: '100%', height: 210, borderRadius: 14, marginTop: 14 },
+  visualSearchPreview: { width: '100%', height: 210, borderRadius: 2, marginTop: 14 },
   matchRowCard: {
     marginTop: 10,
     padding: 10,
-    borderRadius: 11,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
-    backgroundColor: COLORS.ivory,
+    backgroundColor: COLORS.sand,
   },
-  formContent: { padding: 18, paddingBottom: 36 },
+  matchRowCardHorizontal: {
+    marginTop: 10,
+    padding: 10,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    backgroundColor: COLORS.white,
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+  },
+  matchThumbImage: { width: 68, height: 68, borderRadius: 2, backgroundColor: COLORS.sand },
+  formContent: { padding: 16, paddingBottom: 36 },
   formInput: {
     minHeight: 44,
     backgroundColor: COLORS.white,
-    borderRadius: 12,
+    borderRadius: 2,
     borderWidth: 1,
-    borderColor: COLORS.line,
-    paddingHorizontal: 14,
+    borderColor: COLORS.lineStrong,
+    paddingHorizontal: 12,
     paddingVertical: 10,
     color: COLORS.ink,
-    fontSize: 14,
+    fontSize: 13.5,
     marginTop: 10,
   },
-  formLabel: { color: COLORS.ink, fontSize: 13, fontWeight: '700', marginTop: 16 },
+  formLabel: { color: COLORS.ink, fontSize: 12.5, fontWeight: '800', marginTop: 16 },
   deliveryBox: {
     marginTop: 12,
     padding: 12,
-    borderRadius: 14,
+    borderRadius: 2,
     backgroundColor: COLORS.sand,
     borderWidth: 1,
     borderColor: COLORS.line,
   },
   openMapBtn: {
     marginTop: 8,
-    backgroundColor: COLORS.forest,
-    borderRadius: 10,
+    backgroundColor: COLORS.ink,
+    borderRadius: 2,
     paddingVertical: 10,
     paddingHorizontal: 12,
     alignItems: 'center',
@@ -8713,7 +11346,7 @@ const styles = StyleSheet.create({
   summaryCard: {
     marginTop: 18,
     backgroundColor: COLORS.white,
-    borderRadius: 16,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 14,
@@ -8731,42 +11364,44 @@ const styles = StyleSheet.create({
     borderTopColor: COLORS.line,
   },
   localWarning: {
-    color: '#6B4214',
-    backgroundColor: '#FDF6EB',
+    color: COLORS.muted,
+    backgroundColor: COLORS.sand,
     borderWidth: 1,
-    borderColor: '#E4C9A8',
-    padding: 12,
-    borderRadius: 12,
-    fontSize: 12,
-    lineHeight: 18,
+    borderColor: COLORS.line,
+    padding: 11,
+    borderRadius: 2,
+    fontSize: 11.5,
+    lineHeight: 17,
     marginBottom: 12,
   },
   primaryButton: {
-    minHeight: 48,
-    backgroundColor: COLORS.terracotta,
-    paddingVertical: 14,
+    minHeight: 46,
+    backgroundColor: COLORS.ink,
+    paddingVertical: 13,
     paddingHorizontal: 18,
-    borderRadius: 13,
+    borderRadius: 2,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 16,
   },
-  primaryButtonText: { color: COLORS.white, fontSize: 14, fontWeight: '800' },
+  primaryButtonText: { color: COLORS.white, fontSize: 13.5, fontWeight: '800' },
   orderRequestButton: {
-    minHeight: 48,
-    backgroundColor: COLORS.forest,
-    paddingVertical: 14,
-    borderRadius: 12,
+    minHeight: 46,
+    backgroundColor: COLORS.ink,
+    paddingVertical: 13,
+    borderRadius: 2,
     alignItems: 'center',
     justifyContent: 'center',
     marginTop: 12,
   },
-  orderRequestButtonText: { color: COLORS.white, fontSize: 14, fontWeight: '800' },
-  staffSafe: { flex: 1, backgroundColor: COLORS.ivory, paddingTop: TOP_INSET },
+  orderRequestButtonText: { color: COLORS.white, fontSize: 13.5, fontWeight: '800' },
+
+  /* Merchant Studio (Monochrome Editorial) */
+  staffSafe: { flex: 1, backgroundColor: COLORS.white, paddingTop: TOP_INSET },
   staffTopHeader: {
     paddingHorizontal: 16,
     paddingVertical: 12,
-    backgroundColor: COLORS.forest,
+    backgroundColor: COLORS.ink,
     flexDirection: 'row',
     alignItems: 'center',
     justifyContent: 'space-between',
@@ -8774,7 +11409,7 @@ const styles = StyleSheet.create({
   staffBackButton: {
     width: 40,
     height: 40,
-    borderRadius: 12,
+    borderRadius: 2,
     backgroundColor: COLORS.forestSoft,
     alignItems: 'center',
     justifyContent: 'center',
@@ -8794,60 +11429,186 @@ const styles = StyleSheet.create({
   staffTabBtn: {
     flex: 1,
     minHeight: 38,
-    borderRadius: 10,
+    borderRadius: 2,
     alignItems: 'center',
     justifyContent: 'center',
-    backgroundColor: COLORS.ivory,
+    backgroundColor: COLORS.sand,
   },
-  staffTabBtnActive: { backgroundColor: COLORS.forest },
+  staffTabBtnActive: { backgroundColor: COLORS.ink },
   staffTabBtnText: { color: COLORS.ink, fontSize: 11, fontWeight: '700' },
   staffTabBtnTextActive: { color: COLORS.white },
-  staffContent: { padding: 16, paddingBottom: 40 },
+  staffContent: { padding: 14, paddingBottom: 40 },
+  staffWebHeaderWrap: {
+    marginBottom: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    paddingBottom: 0,
+  },
+  staffBackLink: { paddingVertical: 4, alignSelf: 'flex-start' },
+  staffBackLinkText: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
+  staffWebTitle: {
+    color: COLORS.ink,
+    fontSize: 24,
+    fontWeight: '700',
+    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
+    marginTop: 4,
+    marginBottom: 10,
+  },
+  staffWebTabsCard: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    gap: 6,
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    padding: 6,
+  },
+  staffWebTabBtn: { paddingHorizontal: 12, paddingVertical: 8, borderRadius: 2 },
+  staffWebTabBtnActive: { backgroundColor: COLORS.ink },
+  staffWebTabText: { color: COLORS.muted, fontSize: 12, fontWeight: '700' },
+  staffWebTabTextActive: { color: COLORS.white },
+
+  studioUnderlineBar: {
+    flexDirection: 'row',
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    marginTop: 4,
+  },
+  studioUnderlineTab: {
+    paddingHorizontal: 10,
+    paddingVertical: 10,
+    marginRight: 10,
+    borderBottomWidth: 2,
+    borderBottomColor: 'transparent',
+  },
+  studioUnderlineTabActive: {
+    borderBottomColor: COLORS.ink,
+  },
+  studioUnderlineText: {
+    fontSize: 11,
+    fontWeight: '700',
+    letterSpacing: 0.4,
+    color: COLORS.muted,
+  },
+  studioUnderlineTextActive: {
+    color: COLORS.ink,
+    fontWeight: '800',
+  },
+  studioCountBadge: {
+    backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    paddingHorizontal: 5,
+    paddingVertical: 1,
+    borderRadius: 2,
+  },
+  studioCountBadgeActive: {
+    backgroundColor: COLORS.ink,
+    borderColor: COLORS.ink,
+  },
+  studioCountBadgeText: {
+    fontSize: 10,
+    fontWeight: '800',
+    color: COLORS.ink,
+  },
+  studioUploadCard: {
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderRadius: 2,
+    padding: 14,
+    marginBottom: 12,
+  },
+  studioUploadHeading: {
+    color: COLORS.ink,
+    fontSize: 13,
+    fontWeight: '800',
+    letterSpacing: 0.5,
+  },
+  studioUploadDashedZone: {
+    marginTop: 12,
+    borderWidth: 1,
+    borderStyle: 'dashed',
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.sand,
+    padding: 12,
+    gap: 8,
+  },
+  studioOutlineBtn: {
+    minHeight: 42,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  studioOutlineBtnText: {
+    color: COLORS.ink,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  studioBlackBtn: {
+    minHeight: 42,
+    backgroundColor: COLORS.ink,
+    borderRadius: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  studioBlackBtnText: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: '800',
+  },
+
   staffSectionTitle: {
     color: COLORS.ink,
-    fontSize: 17,
-    fontWeight: '900',
-    marginTop: 18,
+    fontSize: 16,
+    fontWeight: '800',
+    marginTop: 16,
     marginBottom: 10,
   },
   staffCard: {
     backgroundColor: COLORS.white,
-    borderRadius: 14,
-    padding: 13,
+    borderRadius: 2,
+    padding: 12,
     marginBottom: 10,
     borderWidth: 1,
     borderColor: COLORS.line,
   },
-  staffCardTitle: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
+  staffCardTitle: { color: COLORS.ink, fontSize: 13.5, fontWeight: '800' },
   staffMeta: { color: COLORS.muted, fontSize: 12, lineHeight: 17, marginTop: 4 },
-  candidateTag: { color: COLORS.terracotta, fontSize: 10, fontWeight: '900', letterSpacing: 0.4, marginBottom: 4 },
-  candidateStatus: { color: COLORS.forest, fontSize: 11, fontWeight: '800', marginTop: 5 },
+  candidateTag: { color: COLORS.crimson, fontSize: 10, fontWeight: '900', letterSpacing: 0.4, marginBottom: 4 },
+  candidateStatus: { color: COLORS.ink, fontSize: 11, fontWeight: '800', marginTop: 5 },
   compareLink: { paddingVertical: 6 },
-  compareLinkText: { color: COLORS.terracotta, fontSize: 12, fontWeight: '800' },
+  compareLinkText: { color: COLORS.crimson, fontSize: 12, fontWeight: '800' },
   staffActions: { flexDirection: 'row', flexWrap: 'wrap', gap: 8, marginTop: 10 },
   staffProductHeading: { flexDirection: 'row', alignItems: 'center', marginBottom: 6 },
   primarySmallButton: {
-    minHeight: 38,
-    backgroundColor: COLORS.forest,
+    minHeight: 36,
+    backgroundColor: COLORS.ink,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 9,
+    borderRadius: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
   primarySmallButtonText: { color: COLORS.white, fontSize: 11, fontWeight: '800' },
   secondarySmallButton: {
-    minHeight: 38,
-    backgroundColor: '#FDF2F2',
+    minHeight: 36,
+    backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: '#E6C7C7',
+    borderColor: COLORS.lineStrong,
     paddingHorizontal: 12,
     paddingVertical: 8,
-    borderRadius: 9,
+    borderRadius: 2,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  secondarySmallButtonText: { color: '#942C2C', fontSize: 11, fontWeight: '800' },
+  secondarySmallButtonText: { color: COLORS.ink, fontSize: 11, fontWeight: '800' },
   stockRow: {
     flexDirection: 'row',
     alignItems: 'center',
@@ -8859,36 +11620,40 @@ const styles = StyleSheet.create({
   stockTextWrap: { flex: 1 },
   stockNumber: { color: COLORS.ink, fontSize: 12, fontWeight: '800', marginTop: 2 },
   stockAdjustButton: {
-    minWidth: 44,
-    minHeight: 38,
-    borderRadius: 9,
-    backgroundColor: '#E7F3EC',
+    minWidth: 42,
+    minHeight: 36,
+    borderRadius: 2,
+    backgroundColor: '#EFF7F2',
+    borderWidth: 1,
+    borderColor: '#C5E1CE',
     alignItems: 'center',
     justifyContent: 'center',
   },
-  stockAdjustText: { color: '#1A5937', fontSize: 12, fontWeight: '800' },
+  stockAdjustText: { color: '#1F5E3B', fontSize: 12, fontWeight: '800' },
   saleAdjustButton: {
-    minWidth: 44,
-    minHeight: 38,
-    borderRadius: 9,
-    backgroundColor: '#FAECEC',
+    minWidth: 42,
+    minHeight: 36,
+    borderRadius: 2,
+    backgroundColor: COLORS.crimsonSoft,
+    borderWidth: 1,
+    borderColor: COLORS.crimsonBorder,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  saleAdjustText: { color: '#942C2C', fontSize: 12, fontWeight: '800' },
+  saleAdjustText: { color: COLORS.crimson, fontSize: 12, fontWeight: '800' },
   batchAiButton: {
     marginTop: 8,
     minHeight: 38,
-    borderRadius: 10,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: COLORS.forest,
+    borderColor: COLORS.ink,
     paddingHorizontal: 12,
     paddingVertical: 8,
     alignItems: 'center',
     justifyContent: 'center',
   },
-  batchAiButtonText: { color: COLORS.forest, fontSize: 11, fontWeight: '800' },
+  batchAiButtonText: { color: COLORS.ink, fontSize: 11, fontWeight: '800' },
   uploadThumbWrap: { position: 'relative', marginRight: 8, alignItems: 'center', width: 72 },
   uploadRemoveBadge: {
     position: 'absolute',
@@ -8897,7 +11662,7 @@ const styles = StyleSheet.create({
     width: 20,
     height: 20,
     borderRadius: 10,
-    backgroundColor: 'rgba(0,0,0,0.72)',
+    backgroundColor: 'rgba(0,0,0,0.78)',
     alignItems: 'center',
     justifyContent: 'center',
   },
@@ -8906,7 +11671,7 @@ const styles = StyleSheet.create({
     marginTop: 4,
     fontSize: 10,
     fontWeight: '700',
-    color: COLORS.forest,
+    color: COLORS.ink,
     maxWidth: 68,
     textAlign: 'center',
   },
@@ -8915,61 +11680,31 @@ const styles = StyleSheet.create({
     fontSize: 11,
     lineHeight: 16,
     fontWeight: '700',
-    color: COLORS.forest,
-  },
-  cardBrandText: {
-    color: COLORS.terracotta,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.7,
-    textTransform: 'uppercase',
-    marginTop: 7,
-    marginBottom: -4,
+    color: COLORS.ink,
   },
   aiBannerBox: {
     marginTop: 10,
     padding: 10,
-    borderRadius: 10,
-    backgroundColor: '#EFF7F3',
+    borderRadius: 2,
+    backgroundColor: COLORS.sand,
     borderWidth: 1,
-    borderColor: '#C7DDD2',
+    borderColor: COLORS.lineStrong,
   },
-  aiBannerText: {
-    color: COLORS.forest,
-    fontSize: 11,
-    lineHeight: 16,
-    fontWeight: '700',
-  },
+  aiBannerText: { color: COLORS.ink, fontSize: 11.5, lineHeight: 16, fontWeight: '700' },
   manualSectionBox: {
     marginTop: 14,
     padding: 12,
-    borderRadius: 12,
+    borderRadius: 2,
     backgroundColor: COLORS.sand,
     borderWidth: 1,
     borderColor: COLORS.line,
   },
-  manualSectionLabel: {
-    color: COLORS.ink,
-    fontSize: 12,
-    fontWeight: '800',
-    marginBottom: 2,
-  },
-  brandNameAccent: { color: COLORS.forest, fontWeight: '700' },
-  cameraInlineBtn: {
-    width: 34,
-    height: 34,
-    borderRadius: 9,
-    backgroundColor: COLORS.forest,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginLeft: 6,
-  },
-  cameraInlineText: { fontSize: 15 },
+  manualSectionLabel: { color: COLORS.ink, fontSize: 12, fontWeight: '800', marginBottom: 2 },
   suggestionsDropdown: {
     backgroundColor: COLORS.white,
-    borderRadius: 14,
+    borderRadius: 2,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
     marginBottom: 14,
     overflow: 'hidden',
     elevation: 4,
@@ -8977,7 +11712,7 @@ const styles = StyleSheet.create({
   suggestionSection: {
     padding: 10,
     borderBottomWidth: 1,
-    borderBottomColor: '#F1EDE6',
+    borderBottomColor: COLORS.line,
   },
   suggestionProdSection: { padding: 10 },
   suggestionSectionLabel: {
@@ -8989,100 +11724,80 @@ const styles = StyleSheet.create({
   },
   suggestionChipRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6 },
   suggestionCatChip: {
-    backgroundColor: COLORS.ivory,
+    backgroundColor: COLORS.sand,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 8,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
   },
-  suggestionCatChipText: { fontSize: 12, fontWeight: '700', color: COLORS.forest },
+  suggestionCatChipText: { fontSize: 12, fontWeight: '700', color: COLORS.ink },
   suggestionBrandChip: {
-    backgroundColor: '#FDF6EB',
+    backgroundColor: COLORS.crimsonSoft,
     paddingHorizontal: 10,
     paddingVertical: 5,
-    borderRadius: 8,
+    borderRadius: 2,
     borderWidth: 1,
-    borderColor: '#E4C9A8',
+    borderColor: COLORS.crimsonBorder,
   },
-  suggestionBrandChipText: { fontSize: 12, fontWeight: '700', color: COLORS.terracotta },
+  suggestionBrandChipText: { fontSize: 12, fontWeight: '700', color: COLORS.crimson },
   suggestionProdRow: { paddingVertical: 6 },
   suggestionProdText: { fontSize: 12, fontWeight: '600', color: COLORS.ink },
-  circularCatRow: { marginTop: 8, marginBottom: 10 },
-  circularCatItem: { alignItems: 'center', marginRight: 14, width: 68 },
-  circularCatBubble: {
-    width: 58,
-    height: 58,
-    borderRadius: 29,
-    backgroundColor: COLORS.white,
-    borderWidth: 2,
-    borderColor: COLORS.line,
-    alignItems: 'center',
-    justifyContent: 'center',
-    marginBottom: 5,
-  },
-  circularCatBubbleActive: {
-    borderColor: COLORS.terracotta,
-    backgroundColor: COLORS.forest,
-  },
-  circularAllText: { fontSize: 12, fontWeight: '800', color: COLORS.ink },
-  circularAllTextActive: { color: COLORS.white },
-  circularCatEmoji: { fontSize: 22 },
-  circularCatLabel: { fontSize: 11, fontWeight: '600', color: COLORS.muted, textAlign: 'center' },
-  circularCatLabelActive: { color: COLORS.terracotta, fontWeight: '800' },
   stockCountPill: {
-    backgroundColor: '#EFE9DE',
+    backgroundColor: COLORS.sand,
+    borderWidth: 1,
+    borderColor: COLORS.line,
     paddingHorizontal: 8,
     paddingVertical: 2,
-    borderRadius: 10,
+    borderRadius: 2,
   },
-  stockCountPillText: { fontSize: 10, fontWeight: '800', color: COLORS.forest },
+  stockCountPillText: { fontSize: 10, fontWeight: '800', color: COLORS.ink },
   deleteIconBtn: {
-    backgroundColor: '#FDF4F4',
+    backgroundColor: COLORS.crimsonSoft,
     borderWidth: 1,
-    borderColor: '#E6C7C7',
-    borderRadius: 8,
+    borderColor: COLORS.crimsonBorder,
+    borderRadius: 2,
     paddingHorizontal: 8,
     paddingVertical: 6,
   },
-  deleteIconText: { fontSize: 12, color: '#942C2C', fontWeight: '700' },
+  deleteIconText: { fontSize: 12, color: COLORS.crimson, fontWeight: '700' },
   deleteVariantBtn: {
-    backgroundColor: '#FDF4F4',
-    borderRadius: 6,
+    backgroundColor: COLORS.crimsonSoft,
+    borderRadius: 2,
     paddingHorizontal: 7,
     paddingVertical: 5,
     marginLeft: 4,
   },
   foldToggleBadge: {
-    backgroundColor: COLORS.ivory,
-    borderRadius: 8,
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
     paddingHorizontal: 8,
     paddingVertical: 6,
     borderWidth: 1,
-    borderColor: COLORS.line,
+    borderColor: COLORS.lineStrong,
   },
-  foldToggleText: { fontSize: 11, fontWeight: '700', color: COLORS.muted },
+  foldToggleText: { fontSize: 11, fontWeight: '700', color: COLORS.ink },
   addSizeBtn: {
-    backgroundColor: '#EAE4D9',
-    borderRadius: 8,
+    backgroundColor: COLORS.surfaceAlt,
+    borderRadius: 2,
     paddingHorizontal: 10,
     paddingVertical: 5,
   },
-  addSizeBtnText: { fontSize: 11, fontWeight: '700', color: COLORS.forest },
+  addSizeBtnText: { fontSize: 11, fontWeight: '700', color: COLORS.ink },
   inlineFormCard: {
     marginTop: 6,
     marginBottom: 8,
     padding: 10,
-    borderRadius: 10,
-    backgroundColor: COLORS.ivory,
+    borderRadius: 2,
+    backgroundColor: COLORS.sand,
     borderWidth: 1,
-    borderColor: '#D5DDD8',
+    borderColor: COLORS.lineStrong,
   },
   inlineFormTitle: { fontSize: 12, fontWeight: '800', color: COLORS.ink },
   inlineInput: {
     borderWidth: 1,
-    borderColor: '#D9D3C7',
-    borderRadius: 8,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
     backgroundColor: COLORS.white,
     paddingHorizontal: 8,
     paddingVertical: 6,
@@ -9092,97 +11807,32 @@ const styles = StyleSheet.create({
   addColorBox: {
     marginTop: 8,
     padding: 8,
-    borderRadius: 8,
-    backgroundColor: COLORS.ivory,
-    borderWidth: 1,
-    borderColor: '#E4DDD3',
-  },
-  addColorTitle: { fontSize: 11, fontWeight: '700', color: COLORS.forest },
-  promoBanner: {
-    backgroundColor: COLORS.forest,
-    paddingHorizontal: 14,
-    paddingVertical: 7,
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 8,
-  },
-  promoBannerText: {
-    color: COLORS.gold,
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 0.3,
-  },
-  promoCloseBtn: {
-    paddingHorizontal: 6,
-    paddingVertical: 2,
-  },
-  promoCloseText: {
-    color: COLORS.white,
-    fontSize: 16,
-    fontWeight: '700',
-  },
-  cardCompareBtn: {
-    position: 'absolute',
-    bottom: 7,
-    right: 7,
-    width: 30,
-    height: 30,
-    borderRadius: 15,
-    backgroundColor: 'rgba(250, 247, 242, 0.94)',
+    borderRadius: 2,
+    backgroundColor: COLORS.sand,
     borderWidth: 1,
     borderColor: COLORS.line,
-    alignItems: 'center',
-    justifyContent: 'center',
   },
-  cardCompareBtnActive: {
-    backgroundColor: COLORS.forest,
-    borderColor: COLORS.forest,
-  },
-  cardCompareText: {
-    fontSize: 13,
-    color: COLORS.ink,
-  },
-  cardCompareTextActive: {
-    color: COLORS.white,
-  },
-  strikePrice: {
-    color: COLORS.muted,
-    fontSize: 11,
-    textDecorationLine: 'line-through',
-  },
+  addColorTitle: { fontSize: 11, fontWeight: '700', color: COLORS.ink },
+
+  /* Progress, Compare Tray, Quick Modal & KPI */
   freeDeliveryBar: {
-    backgroundColor: COLORS.white,
-    borderRadius: 14,
+    backgroundColor: COLORS.sand,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 12,
     marginTop: 6,
   },
-  freeDeliveryText: {
-    color: COLORS.ink,
-    fontSize: 12,
-    fontWeight: '700',
-    marginBottom: 8,
-  },
-  progressTrack: {
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: COLORS.sand,
-    overflow: 'hidden',
-  },
-  progressFill: {
-    height: '100%',
-    borderRadius: 4,
-    backgroundColor: COLORS.forest,
-  },
+  freeDeliveryText: { color: COLORS.ink, fontSize: 12, fontWeight: '700', marginBottom: 8 },
+  progressTrack: { height: 6, borderRadius: 2, backgroundColor: COLORS.surfaceAlt, overflow: 'hidden' },
+  progressFill: { height: '100%', backgroundColor: COLORS.ink },
   compareTray: {
     position: 'absolute',
-    left: 14,
-    right: 14,
-    bottom: 78,
-    backgroundColor: COLORS.forest,
-    borderRadius: 16,
+    left: 12,
+    right: 12,
+    bottom: 72,
+    backgroundColor: COLORS.ink,
+    borderRadius: 2,
     paddingHorizontal: 14,
     paddingVertical: 11,
     flexDirection: 'row',
@@ -9190,71 +11840,39 @@ const styles = StyleSheet.create({
     gap: 10,
     elevation: 6,
   },
-  compareTrayTitle: {
-    color: COLORS.gold,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  compareTraySub: {
-    color: COLORS.white,
-    fontSize: 11,
-    marginTop: 2,
-  },
-  compareNowBtn: {
-    backgroundColor: COLORS.terracotta,
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  compareNowText: {
-    color: COLORS.white,
-    fontSize: 12,
-    fontWeight: '800',
-  },
-  compareClearBtn: {
-    paddingHorizontal: 8,
-    paddingVertical: 4,
-  },
-  compareClearText: {
-    color: COLORS.white,
-    fontSize: 18,
-    fontWeight: '700',
-  },
+  compareTrayTitle: { color: COLORS.white, fontSize: 12, fontWeight: '800' },
+  compareTraySub: { color: '#D4D4CE', fontSize: 11, marginTop: 2 },
+  compareNowBtn: { backgroundColor: COLORS.crimson, paddingHorizontal: 12, paddingVertical: 8, borderRadius: 2 },
+  compareNowText: { color: COLORS.white, fontSize: 12, fontWeight: '800' },
+  compareClearBtn: { paddingHorizontal: 8, paddingVertical: 4 },
+  compareClearText: { color: COLORS.white, fontSize: 18, fontWeight: '700' },
   quickModalOverlay: {
     flex: 1,
-    backgroundColor: 'rgba(20, 26, 22, 0.55)',
+    backgroundColor: 'rgba(17, 17, 17, 0.55)',
     justifyContent: 'center',
-    padding: 18,
+    padding: 16,
   },
   quickModalCard: {
-    backgroundColor: COLORS.ivory,
-    borderRadius: 20,
+    backgroundColor: COLORS.white,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 18,
   },
-  compareColsRow: {
-    flexDirection: 'row',
-    gap: 10,
-    marginBottom: 12,
-  },
+  compareColsRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
   compareColCard: {
     flex: 1,
     backgroundColor: COLORS.white,
-    borderRadius: 14,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 10,
     gap: 6,
   },
-  compareColImg: {
-    width: '100%',
-    height: 140,
-    borderRadius: 10,
-  },
+  compareColImg: { width: '100%', height: 140, borderRadius: 2 },
   compareSpecRow: {
     backgroundColor: COLORS.white,
-    borderRadius: 12,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 12,
@@ -9268,565 +11886,143 @@ const styles = StyleSheet.create({
     textTransform: 'uppercase',
     marginBottom: 6,
   },
-  compareSpecVal: {
-    color: COLORS.ink,
-    fontSize: 12,
-    fontWeight: '600',
-    lineHeight: 17,
-  },
-  pdpQtyRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    marginTop: 14,
-  },
+  compareSpecVal: { color: COLORS.ink, fontSize: 12, fontWeight: '600', lineHeight: 17 },
+  pdpQtyRow: { flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between', marginTop: 14 },
   pdpTabsBar: {
     flexDirection: 'row',
     backgroundColor: COLORS.sand,
-    borderRadius: 12,
-    padding: 4,
+    borderRadius: 2,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    padding: 3,
     gap: 4,
     marginTop: 18,
   },
-  pdpTabBtn: {
-    flex: 1,
-    paddingVertical: 9,
-    borderRadius: 9,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  pdpTabBtnActive: {
-    backgroundColor: COLORS.forest,
-  },
-  pdpTabText: {
-    color: COLORS.ink,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  pdpTabTextActive: {
-    color: COLORS.white,
-  },
-  reviewItemBox: {
-    paddingVertical: 9,
-    borderTopWidth: 1,
-    borderTopColor: COLORS.line,
-    marginTop: 6,
-  },
-  trackerStepsWrap: {
-    marginTop: 14,
-    gap: 10,
-  },
-  trackerStepRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  trackerDot: {
-    width: 12,
-    height: 12,
-    borderRadius: 6,
-    backgroundColor: COLORS.line,
-  },
-  trackerDotActive: {
-    backgroundColor: COLORS.forest,
-  },
-  trackerStepText: {
-    color: COLORS.muted,
-    fontSize: 13,
-    fontWeight: '600',
-  },
-  trackerStepTextActive: {
-    color: COLORS.forest,
-    fontWeight: '800',
-  },
-  kpiRow: {
-    flexDirection: 'row',
-    gap: 8,
-    marginBottom: 12,
-  },
+  pdpTabBtn: { flex: 1, paddingVertical: 9, borderRadius: 2, alignItems: 'center', justifyContent: 'center' },
+  pdpTabBtnActive: { backgroundColor: COLORS.ink },
+  pdpTabText: { color: COLORS.ink, fontSize: 11, fontWeight: '700' },
+  pdpTabTextActive: { color: COLORS.white },
+  reviewItemBox: { paddingVertical: 9, borderTopWidth: 1, borderTopColor: COLORS.line, marginTop: 6 },
+  trackerStepsWrap: { marginTop: 14, gap: 10 },
+  trackerStepRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  trackerDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: COLORS.line },
+  trackerDotActive: { backgroundColor: COLORS.ink },
+  trackerStepText: { color: COLORS.muted, fontSize: 13, fontWeight: '600' },
+  trackerStepTextActive: { color: COLORS.ink, fontWeight: '800' },
+  kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   kpiGrid: {
     flexDirection: 'row',
     flexWrap: 'wrap',
     justifyContent: 'space-between',
-    gap: 10,
-    marginBottom: 14,
+    gap: 8,
+    marginBottom: 12,
   },
   kpiCard: {
-    width: '48.2%',
+    width: '48.6%',
     backgroundColor: COLORS.white,
-    borderRadius: 14,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
-    padding: 14,
+    padding: 13,
     alignItems: 'flex-start',
   },
   kpiLabel: {
     color: COLORS.muted,
-    fontSize: 10,
+    fontSize: 9.5,
     fontWeight: '700',
-    letterSpacing: 0.5,
+    letterSpacing: 0.7,
     marginBottom: 4,
   },
-  kpiVal: {
-    color: COLORS.forest,
-    fontSize: 18,
-    fontWeight: '900',
-  },
-  langToggleBtn: {
-    minHeight: 38,
-    minWidth: 42,
-    paddingHorizontal: 11,
-    borderRadius: 11,
-    backgroundColor: COLORS.white,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    alignItems: 'center',
-    justifyContent: 'center',
-  },
-  sectionTitleSerif: {
-    color: COLORS.ink,
-    fontSize: 20,
-    fontWeight: '700',
-    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
-  },
-  feedSubtitle: {
-    color: COLORS.muted,
-    fontSize: 11,
-    marginTop: 2,
-    marginBottom: 10,
-  },
-  flashGridCard: {
-    width: '48.5%',
-    backgroundColor: COLORS.white,
-    borderRadius: 16,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    overflow: 'hidden',
-    marginBottom: 12,
-  },
-  flashPhotoWrap: {
-    position: 'relative',
-    width: '100%',
-    height: 116,
-    backgroundColor: COLORS.sand,
-  },
-  flashGridImage: {
-    width: '100%',
-    height: '100%',
-  },
-  shopBarCard: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    backgroundColor: COLORS.white,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    padding: 6,
-  },
-  shopBarPill: {
-    paddingHorizontal: 12,
-    paddingVertical: 8,
-    borderRadius: 10,
-  },
-  shopBarPillActive: {
-    backgroundColor: COLORS.forest,
-  },
-  shopBarPillText: {
-    color: '#525A55',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  shopBarPillTextActive: {
-    color: COLORS.white,
-  },
-  cardMetaTopRow: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    justifyContent: 'space-between',
-    gap: 4,
-    marginTop: 8,
-  },
-  cardMetaSource: {
-    flex: 1,
-    color: COLORS.muted,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  cardSizeSummary: {
-    color: COLORS.muted,
-    fontSize: 10,
-    fontWeight: '600',
-  },
-  staffWebHeaderWrap: {
-    marginBottom: 14,
-    borderBottomWidth: 1,
-    borderBottomColor: COLORS.line,
-    paddingBottom: 14,
-  },
-  staffBackLink: {
-    paddingVertical: 6,
-    alignSelf: 'flex-start',
-  },
-  staffBackLinkText: {
-    color: COLORS.forest,
-    fontSize: 13,
-    fontWeight: '700',
-  },
-  staffWebTitle: {
-    color: COLORS.ink,
-    fontSize: 26,
-    fontWeight: '700',
-    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
-    marginTop: 4,
-    marginBottom: 12,
-  },
-  staffWebTabsCard: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    backgroundColor: COLORS.white,
-    borderRadius: 14,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    padding: 6,
-  },
-  staffWebTabBtn: {
-    paddingHorizontal: 12,
-    paddingVertical: 9,
-    borderRadius: 10,
-  },
-  staffWebTabBtnActive: {
-    backgroundColor: COLORS.forest,
-  },
-  staffWebTabText: {
-    color: '#5C625E',
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  staffWebTabTextActive: {
-    color: COLORS.white,
-  },
-  bannerEditorialCopy: {
-    paddingHorizontal: 20,
-    paddingTop: 22,
-    paddingBottom: 18,
-  },
-  bannerButtonsRow: {
-    flexDirection: 'column',
-    alignItems: 'flex-start',
-    gap: 10,
-    marginTop: 16,
-  },
-  bannerSecondaryButton: {
-    minHeight: 42,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.28)',
-    backgroundColor: 'rgba(255,255,255,0.10)',
-    paddingHorizontal: 16,
-    paddingVertical: 10,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  bannerSecondaryText: {
-    color: COLORS.white,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  bannerHeroFullImage: {
-    width: '100%',
-    height: 215,
-    backgroundColor: COLORS.forestSoft,
-  },
-  cardActionsRow: {
-    flexDirection: 'row',
-    gap: 6,
-    marginTop: 9,
-  },
-  cardComparePill: {
-    flex: 1,
-    minHeight: 34,
-    borderRadius: 10,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    backgroundColor: COLORS.ivory,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 4,
-  },
-  cardComparePillActive: {
-    backgroundColor: COLORS.forest,
-    borderColor: COLORS.forest,
-  },
-  cardComparePillText: {
-    color: COLORS.ink,
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  cardComparePillTextActive: {
-    color: COLORS.white,
-  },
-  cardQuickAddPill: {
-    flex: 1.15,
-    minHeight: 34,
-    borderRadius: 10,
-    backgroundColor: COLORS.terracotta,
-    alignItems: 'center',
-    justifyContent: 'center',
-    paddingHorizontal: 6,
-  },
-  cardQuickAddPillText: {
-    color: COLORS.white,
-    fontSize: 10,
-    fontWeight: '800',
-  },
+  kpiVal: { color: COLORS.ink, fontSize: 17, fontWeight: '900' },
+
+  /* Dark Editorial Footer */
   footerCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 18,
-    borderWidth: 1,
-    borderColor: COLORS.line,
+    backgroundColor: COLORS.ink,
+    borderRadius: 2,
     padding: 18,
-    marginTop: 6,
+    marginTop: 12,
     marginBottom: 8,
   },
   footerTitle: {
-    color: COLORS.forest,
-    fontSize: 18,
-    fontWeight: '700',
-    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
-  },
-  footerCopy: {
-    color: '#5C625E',
-    fontSize: 12,
-    lineHeight: 18,
-    marginTop: 6,
-  },
-  footerSub: {
-    color: COLORS.muted,
-    fontSize: 11,
-    lineHeight: 16,
-    marginTop: 4,
-  },
-  footerSectionLabel: {
-    color: COLORS.ink,
-    fontSize: 11,
+    color: COLORS.white,
+    fontSize: 15,
     fontWeight: '800',
-    letterSpacing: 0.7,
+    letterSpacing: 1.2,
+  },
+  footerCopy: { color: '#D4D4CE', fontSize: 12, lineHeight: 18, marginTop: 6 },
+  footerSub: { color: '#9E9E98', fontSize: 11, lineHeight: 16, marginTop: 4 },
+  footerSectionLabel: {
+    color: '#9E9E98',
+    fontSize: 10,
+    fontWeight: '800',
+    letterSpacing: 0.9,
     marginTop: 14,
     marginBottom: 8,
   },
-  footerChipsRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 8,
-  },
+  footerChipsRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 8 },
   footerChip: {
-    borderRadius: 9,
+    borderRadius: 2,
     borderWidth: 1,
-    borderColor: COLORS.line,
-    backgroundColor: COLORS.ivory,
+    borderColor: '#333330',
+    backgroundColor: '#1C1C1A',
     paddingHorizontal: 11,
     paddingVertical: 7,
   },
-  footerChipText: {
-    color: COLORS.forest,
-    fontSize: 12,
-    fontWeight: '700',
-  },
+  footerChipText: { color: COLORS.white, fontSize: 11.5, fontWeight: '700' },
   footerStaffBtn: {
-    borderRadius: 9,
-    backgroundColor: COLORS.forest,
+    borderRadius: 2,
+    backgroundColor: COLORS.white,
     paddingHorizontal: 13,
     paddingVertical: 8,
   },
-  footerStaffBtnText: {
-    color: COLORS.white,
-    fontSize: 12,
-    fontWeight: '700',
-  },
-  brandWordmarkImage: {
-    width: 148,
-    height: 38,
-  },
-  zoomHintBadge: {
-    position: 'absolute',
-    left: 10,
-    top: 10,
-    backgroundColor: 'rgba(26, 51, 42, 0.78)',
-    paddingHorizontal: 9,
-    paddingVertical: 4,
-    borderRadius: 8,
-  },
-  zoomHintText: {
-    color: COLORS.white,
-    fontSize: 10,
-    fontWeight: '700',
-  },
-  promoSlideBadge: {
-    alignSelf: 'flex-start',
-    paddingHorizontal: 10,
-    paddingVertical: 4,
-    borderRadius: 8,
-    marginBottom: 8,
-  },
-  promoSlideBadgeText: {
-    color: COLORS.white,
-    fontSize: 10,
-    fontWeight: '800',
-    letterSpacing: 0.7,
-  },
-  bannerTitleCompact: {
-    color: COLORS.white,
-    fontSize: 21,
-    fontWeight: '700',
-    lineHeight: 26,
-    fontFamily: Platform.OS === 'ios' ? 'Georgia' : 'serif',
-  },
-  bannerTextCompact: {
-    color: '#D8E1DC',
-    fontSize: 12,
-    marginTop: 6,
-    lineHeight: 17,
-  },
-  bannerButtonsRowHorizontal: {
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 8,
-    marginTop: 12,
-  },
-  bannerSecondaryButtonHorizontal: {
-    minHeight: 42,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: 'rgba(255,255,255,0.28)',
-    backgroundColor: 'rgba(255,255,255,0.12)',
-    paddingHorizontal: 14,
-    justifyContent: 'center',
-    alignItems: 'center',
-  },
-  bannerHeroCompactImage: {
-    width: '100%',
-    height: 155,
-    backgroundColor: COLORS.forestSoft,
-  },
-  heroDotsRow: {
-    flexDirection: 'row',
-    justifyContent: 'center',
-    alignItems: 'center',
-    gap: 6,
-    paddingVertical: 8,
-    backgroundColor: 'rgba(20, 40, 33, 0.92)',
-  },
-  heroDot: {
-    width: 7,
-    height: 7,
-    borderRadius: 4,
-    backgroundColor: 'rgba(255,255,255,0.35)',
-  },
-  heroDotActive: {
-    width: 18,
-    backgroundColor: COLORS.terracotta,
-  },
+  footerStaffBtnText: { color: COLORS.ink, fontSize: 11.5, fontWeight: '800' },
+
+  /* Branch Directory & Checkout Proof */
   branchDirCard: {
-    backgroundColor: COLORS.white,
-    borderRadius: 16,
+    backgroundColor: COLORS.sand,
+    borderRadius: 2,
     borderWidth: 1,
     borderColor: COLORS.line,
     padding: 14,
     marginBottom: 14,
   },
-  branchDirEyebrow: {
-    color: COLORS.forest,
-    fontSize: 14,
-    fontWeight: '800',
-  },
-  branchDirAddress: {
-    color: COLORS.ink,
-    fontSize: 12,
-    fontWeight: '600',
-    marginTop: 4,
-  },
-  branchDirMeta: {
-    color: COLORS.muted,
-    fontSize: 11,
-    marginTop: 3,
-  },
-  branchActionRow: {
-    flexDirection: 'row',
-    flexWrap: 'wrap',
-    gap: 6,
-    marginTop: 10,
-  },
+  branchDirEyebrow: { color: COLORS.ink, fontSize: 14, fontWeight: '800' },
+  branchDirAddress: { color: COLORS.ink, fontSize: 12, fontWeight: '600', marginTop: 4 },
+  branchDirMeta: { color: COLORS.muted, fontSize: 11, marginTop: 3 },
+  branchActionRow: { flexDirection: 'row', flexWrap: 'wrap', gap: 6, marginTop: 10 },
   branchActionBtn: {
-    backgroundColor: COLORS.ivory,
+    backgroundColor: COLORS.white,
     borderWidth: 1,
-    borderColor: COLORS.line,
-    borderRadius: 9,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
     paddingHorizontal: 10,
     paddingVertical: 7,
   },
-  branchActionText: {
-    color: COLORS.forest,
-    fontSize: 11,
-    fontWeight: '700',
-  },
-  matchRowCardHorizontal: {
-    marginTop: 10,
-    padding: 10,
-    borderRadius: 12,
-    borderWidth: 1,
-    borderColor: COLORS.line,
-    backgroundColor: COLORS.ivory,
-    flexDirection: 'row',
-    alignItems: 'center',
-    gap: 10,
-  },
-  matchThumbImage: {
-    width: 68,
-    height: 68,
-    borderRadius: 10,
-    backgroundColor: COLORS.sand,
-  },
-  detailPriceInline: {
-    color: COLORS.forest,
-    fontSize: 18,
-    fontWeight: '900',
-  },
+  branchActionText: { color: COLORS.ink, fontSize: 11, fontWeight: '700' },
   authPromptBanner: {
-    backgroundColor: '#FDF6EB',
+    backgroundColor: COLORS.sand,
     borderWidth: 1,
-    borderColor: '#E4C9A8',
-    borderRadius: 12,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
     padding: 12,
     marginBottom: 8,
   },
-  authPromptTitle: {
-    color: '#6B4214',
-    fontSize: 13,
-    fontWeight: '800',
-  },
-  authPromptSub: {
-    color: COLORS.muted,
-    fontSize: 11,
-    marginTop: 3,
-  },
+  authPromptTitle: { color: COLORS.ink, fontSize: 13, fontWeight: '800' },
+  authPromptSub: { color: COLORS.muted, fontSize: 11, marginTop: 3 },
   signedInPill: {
-    backgroundColor: '#E7F3EC',
-    borderRadius: 10,
+    backgroundColor: '#EFF7F2',
+    borderWidth: 1,
+    borderColor: '#C5E1CE',
+    borderRadius: 2,
     paddingHorizontal: 12,
     paddingVertical: 8,
     marginBottom: 8,
   },
-  signedInText: {
-    color: '#1A5937',
-    fontSize: 12,
-    fontWeight: '800',
-  },
+  signedInText: { color: '#1F5E3B', fontSize: 12, fontWeight: '800' },
   proofPreviewThumb: {
     width: 90,
     height: 90,
-    borderRadius: 10,
+    borderRadius: 2,
     marginTop: 8,
     borderWidth: 1,
     borderColor: COLORS.line,
@@ -9838,9 +12034,90 @@ const styles = StyleSheet.create({
     backgroundColor: COLORS.white,
     borderWidth: 1,
     borderColor: COLORS.line,
-    borderRadius: 8,
+    borderRadius: 2,
     paddingHorizontal: 10,
     paddingVertical: 7,
     marginBottom: 6,
   },
+
+  /* Waitlist Alert Banner, Product Notify & Full Footer Social Media */
+  waitlistTopBanner: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    backgroundColor: COLORS.crimson,
+    paddingHorizontal: 14,
+    paddingVertical: 8,
+  },
+  waitlistTopTitle: { color: COLORS.white, fontSize: 12, fontWeight: '800' },
+  waitlistTopSub: { color: '#FDE8E6', fontSize: 10.5, fontWeight: '600' },
+  waitlistTopViewBtn: {
+    backgroundColor: COLORS.white,
+    paddingHorizontal: 10,
+    paddingVertical: 5,
+    borderRadius: 2,
+    marginRight: 4,
+  },
+  waitlistTopViewText: { color: COLORS.ink, fontSize: 11, fontWeight: '800' },
+  waitlistNotifyBox: {
+    marginTop: 12,
+    borderWidth: 1,
+    borderColor: COLORS.crimsonBorder,
+    backgroundColor: COLORS.crimsonSoft,
+    borderRadius: 2,
+    padding: 12,
+  },
+  waitlistNotifyTitle: { color: COLORS.crimson, fontSize: 12.5, fontWeight: '800', marginBottom: 4 },
+  footerSocialCard: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    borderWidth: 1,
+    borderColor: 'rgba(255,255,255,0.2)',
+    backgroundColor: 'rgba(255,255,255,0.03)',
+    borderRadius: 2,
+    paddingHorizontal: 12,
+    paddingVertical: 10,
+    marginBottom: 8,
+  },
+  footerSocialLeft: { flexDirection: 'row', alignItems: 'center', gap: 10, flex: 1 },
+  footerSocialIconBox: {
+    width: 28,
+    height: 28,
+    backgroundColor: 'rgba(255,255,255,0.12)',
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 2,
+  },
+  footerSocialTitle: { color: COLORS.white, fontSize: 12.5, fontWeight: '800' },
+  footerSocialSub: { color: '#B5B5B0', fontSize: 10.5, marginTop: 1 },
+  footerSocialArrow: { color: '#8E8E89', fontSize: 14, fontWeight: '700', marginLeft: 8 },
+  footerQuickLinksRow: {
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    gap: 10,
+    marginTop: 6,
+    marginBottom: 8,
+  },
+  footerQuickLabel: { color: '#8E8E89', fontSize: 11, fontWeight: '600' },
+  footerQuickLinkText: {
+    color: '#D4D4D0',
+    fontSize: 11,
+    fontWeight: '700',
+    textDecorationLine: 'underline',
+  },
+  footerBottomBar: {
+    marginTop: 18,
+    paddingTop: 14,
+    borderTopWidth: 1,
+    borderTopColor: 'rgba(255,255,255,0.14)',
+    flexDirection: 'row',
+    flexWrap: 'wrap',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    gap: 10,
+  },
+  footerBottomCopy: { color: '#8E8E89', fontSize: 11 },
+  footerBottomLink: { color: '#B5B5B0', fontSize: 11, fontWeight: '700' },
 });
