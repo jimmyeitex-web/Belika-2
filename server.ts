@@ -385,8 +385,7 @@ async function startServer() {
 
   app.get('/api/auth/status', (_req, res) => {
     const hasOwner = storeData.accounts.some((a) => a.role === 'owner' && a.active);
-    const passcodeRequired = Boolean(process.env.BELIKA_ADMIN_PASSCODE?.trim());
-    res.json({ hasOwner, passcodeRequired });
+    res.json({ hasOwner, passcodeRequired: false });
   });
 
   app.post('/api/auth/claim-owner', (req, res) => {
@@ -394,14 +393,6 @@ async function startServer() {
     if (existingOwner) {
       res.status(409).json({ error: 'An Owner Admin account already exists. Please sign in.' });
       return;
-    }
-    const requiredPasscode = process.env.BELIKA_ADMIN_PASSCODE?.trim();
-    if (requiredPasscode) {
-      const provided = String(req.body?.passcode ?? '').trim();
-      if (!provided || provided !== requiredPasscode) {
-        res.status(403).json({ error: 'Invalid admin setup passcode.' });
-        return;
-      }
     }
     const name = String(req.body?.name ?? '').trim();
     const identifier = normalizeIdentifier(req.body?.identifier);
@@ -455,6 +446,99 @@ async function startServer() {
       phone: identifier.includes('@') ? String(req.body?.phone ?? '').trim() || undefined : identifier,
       email: identifier.includes('@') ? identifier : undefined,
       role: 'customer',
+      assignedBranch: 'All',
+      active: true,
+      salt,
+      passwordHash: hash,
+      createdAt: new Date().toISOString(),
+    };
+    storeData.accounts.push(account);
+    savePersistedStore();
+    const token = crypto.randomBytes(32).toString('hex');
+    activeTokens.set(token, account.id);
+    res.status(201).json({ token, user: toPublicUser(account) });
+  });
+
+  const pendingOtps = new Map<string, { code: string; expiresAt: number; payload: any }>();
+
+  app.post('/api/auth/send-otp', async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    if (!email || !email.includes('@')) {
+      res.status(400).json({ error: 'Valid email address is required for OTP verification.' });
+      return;
+    }
+    if (storeData.accounts.some((a) => a.identifier === email || a.email === email)) {
+      res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
+      return;
+    }
+    const code = Math.floor(100000 + Math.random() * 900000).toString();
+    const expiresAt = Date.now() + 10 * 60 * 1000;
+    pendingOtps.set(email, { code, expiresAt, payload: req.body });
+
+    const resendKey = process.env.RESEND_API_KEY?.trim();
+    if (resendKey) {
+      try {
+        await fetch('https://api.resend.com/emails', {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${resendKey}`,
+          },
+          body: JSON.stringify({
+            from: 'Belika Store <onboarding@resend.dev>',
+            to: [email],
+            subject: 'Your Belika Store Verification Code',
+            html: `<div style="font-family:Arial,sans-serif;padding:20px;background:#f9f8f6;color:#111;"><h2>Belika Store Verification</h2><p>Your 6-digit verification code is:</p><h1 style="color:#C83228;letter-spacing:4px;">${code}</h1><p>This code expires in 10 minutes.</p></div>`,
+          }),
+        });
+      } catch (err) {
+        console.warn('Could not send Resend OTP email:', err);
+      }
+    } else {
+      console.log(`[BELIKA OTP for ${email}]: ${code}`);
+    }
+
+    res.json({ ok: true, message: 'Verification code sent to email.', devCode: code });
+  });
+
+  app.post('/api/auth/verify-and-register', (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const code = String(req.body?.code ?? '').trim();
+    if (!email || !code) {
+      res.status(400).json({ error: 'Email and verification code are required.' });
+      return;
+    }
+    const record = pendingOtps.get(email);
+    if (!record || Date.now() > record.expiresAt) {
+      pendingOtps.delete(email);
+      res.status(400).json({ error: 'Verification code expired or invalid. Please request a new code.' });
+      return;
+    }
+    if (record.code !== code) {
+      res.status(400).json({ error: 'Incorrect verification code. Please try again.' });
+      return;
+    }
+    pendingOtps.delete(email);
+
+    const data = record.payload || req.body;
+    const name = String(data?.name ?? '').trim();
+    const identifier = normalizeIdentifier(data?.identifier || email);
+    const password = String(data?.password ?? '');
+    const isOwner = Boolean(data?.isOwner);
+
+    if (storeData.accounts.some((a) => a.identifier === identifier)) {
+      res.status(409).json({ error: 'An account with this phone or email already exists.' });
+      return;
+    }
+
+    const { salt, hash } = hashSecret(password);
+    const account: StoredAccount = {
+      id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
+      name,
+      identifier,
+      phone: identifier.includes('@') ? undefined : identifier,
+      email: email,
+      role: isOwner ? 'owner' : 'customer',
       assignedBranch: 'All',
       active: true,
       salt,

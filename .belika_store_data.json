@@ -1,0 +1,78 @@
+{
+  "accounts": [],
+  "branches": {
+    "Women": {
+      "department": "Women",
+      "title": "Belika Women Boutique",
+      "titleAm": "ቤሊካ ሴቶች ቡቲክ",
+      "address": "Bole Medhanialem · Morning Star Mall Area, 2nd Floor",
+      "addressAm": "ቦሌ መድኃኔዓለም · ሞርኒንግ ስታር አካባቢ፣ 2ኛ ፎቅ",
+      "landmark": "Near Bole Medhanialem Church",
+      "landmarkAm": "ቦሌ መድኃኔዓለም ቤተክርስቲያን አጠገብ",
+      "salesPhone": "+251 911 24 00 11",
+      "supportPhone": "+251 911 24 00 99",
+      "telegramChannel": "https://t.me/a_z0blc",
+      "telegramSupport": "https://t.me/a_z0blc",
+      "tiktokUrl": "https://www.tiktok.com/@belika.women",
+      "mapsUrl": "https://www.google.com/maps/search/?api=1&query=8.9974,38.7868",
+      "coords": {
+        "lat": 8.9974,
+        "lng": 38.7868
+      },
+      "hours": "Mon–Sat 9:00 AM – 8:00 PM",
+      "hoursAm": "ሰኞ–ቅዳሜ 3:00–2:00",
+      "telebirrAccount": "0911-240-011",
+      "cbeAccount": "1000-2400-11001"
+    },
+    "Men": {
+      "department": "Men",
+      "title": "Belika Man Flagship",
+      "titleAm": "ቤሊካ ወንዶች መደብር",
+      "address": "Bole Olympia · Dembel City Center Wing, Ground Floor",
+      "addressAm": "ቦሌ ኦሎምፒያ · ደምበል ሲቲ ሴንተር፣ ምድር ቤት",
+      "landmark": "Opposite Olympia Traffic Light",
+      "landmarkAm": "ኦሎምፒያ መብራት ፊት ለፊት",
+      "salesPhone": "+251 911 24 00 22",
+      "supportPhone": "+251 911 24 00 99",
+      "telegramChannel": "https://t.me/Belika2016",
+      "telegramSupport": "https://t.me/Belika2016",
+      "tiktokUrl": "https://www.tiktok.com/@belika.man",
+      "mapsUrl": "https://www.google.com/maps/search/?api=1&query=9.0054,38.7636",
+      "coords": {
+        "lat": 9.0054,
+        "lng": 38.7636
+      },
+      "hours": "Mon–Sat 9:00 AM – 8:30 PM",
+      "hoursAm": "ሰኞ–ቅዳሜ 3:00–2:30",
+      "telebirrAccount": "0911-240-022",
+      "cbeAccount": "1000-2400-22002"
+    },
+    "Kids": {
+      "department": "Kids",
+      "title": "Belika Kids Corner",
+      "titleAm": "ቤሊካ ልጆች ክፍል",
+      "address": "Megenagna · Zefmesh Grand Mall, 3rd Floor",
+      "addressAm": "መገናኛ · ዘፍመሽ ግራንድ ሞል፣ 3ኛ ፎቅ",
+      "landmark": "Near Megenagna Square",
+      "landmarkAm": "መገናኛ አደባባይ አጠገብ",
+      "salesPhone": "+251 911 24 00 33",
+      "supportPhone": "+251 911 24 00 99",
+      "telegramChannel": "https://t.me/KB05q",
+      "telegramSupport": "https://t.me/KB05q",
+      "tiktokUrl": "https://www.tiktok.com/@belika.kids",
+      "mapsUrl": "https://www.google.com/maps/search/?api=1&query=9.0205,38.8022",
+      "coords": {
+        "lat": 9.0205,
+        "lng": 38.8022
+      },
+      "hours": "Mon–Sat 9:30 AM – 7:30 PM",
+      "hoursAm": "ሰኞ–ቅዳሜ 3:30–1:30",
+      "telebirrAccount": "0911-240-033",
+      "cbeAccount": "1000-2400-33003"
+    }
+  },
+  "supportMessages": [],
+  "waitlist": [],
+  "orders": [],
+  "products": null
+}

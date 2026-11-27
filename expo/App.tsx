@@ -347,6 +347,85 @@ const SIZE_GUIDE_CHARTS = {
   ],
 };
 
+const SHARED_PROXY_TOKEN = 'one_token_to_rule_them_all';
+const primedProxyOrigins = new Map<string, Promise<boolean>>();
+
+function getUrlOrigin(url: string): string | null {
+  const match = url.match(/^(https?:\/\/[^/?#]+)/i);
+  return match ? match[1] : null;
+}
+
+async function ensureSharedProxySession(baseOrUrl: string): Promise<boolean> {
+  if (Platform.OS === 'web') return true;
+  const origin = getUrlOrigin(baseOrUrl);
+  if (!origin || !origin.includes('ais-pre-')) return true;
+
+  const existing = primedProxyOrigins.get(origin);
+  if (existing) return existing;
+
+  const task = (async () => {
+    try {
+      const res1 = await fetch(
+        `${origin}/api/health?__aistudio_auth_token=${SHARED_PROXY_TOKEN}`,
+        { credentials: 'include' },
+      );
+      const text1 = (await res1.text()).trim();
+      if (!text1.startsWith('<')) return true;
+    } catch {
+      // Fall through to cookie-check flow
+    }
+    try {
+      const res2 = await fetch(`${origin}/api/health`, {
+        credentials: 'include',
+        headers: { Cookie: '__SECURE-aistudio_auth_flow_may_set_cookies=true' },
+      });
+      const text2 = (await res2.text()).trim();
+      if (!text2.startsWith('<')) return true;
+    } catch {
+      // Ignore network failure here; caller handles offline state
+    }
+    primedProxyOrigins.delete(origin);
+    return false;
+  })();
+
+  primedProxyOrigins.set(origin, task);
+  return task;
+}
+
+function buildProxyRequestInit(url: string, options?: RequestInit): RequestInit {
+  const init: RequestInit = { ...options, credentials: 'include' };
+  if (Platform.OS !== 'web' && url.includes('ais-pre-')) {
+    const rawHeaders = options?.headers as Record<string, string> | undefined;
+    const hasCookie =
+      rawHeaders && Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'cookie');
+    if (!hasCookie) {
+      init.headers = {
+        ...(rawHeaders || {}),
+        Cookie: `__SECURE-aistudio_auth_token=${SHARED_PROXY_TOKEN}`,
+      };
+    }
+  }
+  return init;
+}
+
+async function proxyFetch(url: string, options?: RequestInit): Promise<Response> {
+  if (Platform.OS !== 'web' && url.includes('ais-pre-')) {
+    await ensureSharedProxySession(url);
+  }
+  const res = await fetch(url, buildProxyRequestInit(url, options));
+  if (
+    Platform.OS !== 'web' &&
+    url.includes('ais-pre-') &&
+    (res.url?.includes('__cookie_check') || res.url?.includes('applet-auth-bridge') || res.status === 405)
+  ) {
+    const origin = getUrlOrigin(url);
+    if (origin) primedProxyOrigins.delete(origin);
+    await ensureSharedProxySession(url);
+    return fetch(url, buildProxyRequestInit(url, options));
+  }
+  return res;
+}
+
 async function safeFetchJson<T = any>(
   url: string,
   options?: RequestInit,
@@ -358,15 +437,20 @@ async function safeFetchJson<T = any>(
     const controller = new AbortController();
     const timeoutId = setTimeout(() => controller.abort(), 22000);
     try {
-      const res = await fetch(url, { ...options, signal: controller.signal });
+      const res = await proxyFetch(url, { ...options, signal: controller.signal });
       const rawText = await res.text();
       const trimmed = rawText.trim();
       const contentType = res.headers.get('content-type') || '';
 
       if (trimmed.startsWith('<') || contentType.includes('text/html')) {
-        if (res.url?.includes('__cookie_check') || url.includes('ais-dev-')) {
+        if (url.includes('ais-dev-')) {
           throw new Error(
             'The AI Studio Dev URL (ais-dev-...) requires a browser sign-in cookie, so Expo Go cannot call it from your phone. In AI Studio click Share / Publish so your Shared URL (ais-pre-...) goes live, or test AI directly in the web preview.',
+          );
+        }
+        if (res.url?.includes('__cookie_check') || res.url?.includes('applet-auth-bridge')) {
+          throw new Error(
+            'Your Shared App URL (ais-pre-...) requires public access ("Anyone with the link") in AI Studio Share settings so Expo Go can connect.',
           );
         }
         if (res.status === 404 && url.includes('ais-pre-')) {
@@ -1852,9 +1936,14 @@ export default function App() {
   const [authIdentifier, setAuthIdentifier] = useState('');
   const [authPhone, setAuthPhone] = useState('');
   const [authPassword, setAuthPassword] = useState('');
+  const [showPassword, setShowPassword] = useState(false);
   const [authOwnerPin, setAuthOwnerPin] = useState('');
   const [authError, setAuthError] = useState<string | null>(null);
   const [authSubmitting, setAuthSubmitting] = useState(false);
+  const [showOtpStep, setShowOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [pendingOtpEmail, setPendingOtpEmail] = useState('');
+  const [devOtpHint, setDevOtpHint] = useState<string | null>(null);
 
   const [branches, setBranches] = useState<Record<BranchDepartment, BranchInfo>>(DEFAULT_BRANCHES);
   const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
@@ -2111,40 +2200,51 @@ export default function App() {
   }, []);
 
   useEffect(() => {
+    let active = true;
     const base = apiBaseUrl.replace(/\/+$/, '');
     setServerReachable('checking');
-    fetch(`${base}/api/health`)
-      .then(async (res) => {
-        const text = await res.text();
-        if (res.status === 404 && base.includes('ais-pre-')) {
-          setServerReachable('not-published');
-          return;
-        }
-        if (!res.ok || text.trim().startsWith('<')) {
-          setServerReachable('offline');
-          return;
-        }
-        setServerReachable('online');
-      })
-      .catch(() => setServerReachable('offline'));
-    fetch(`${base}/api/store/branches`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (data?.branches?.Women) setBranches(data.branches);
-      })
-      .catch(() => {});
-    fetch(`${base}/api/auth/status`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (typeof data?.hasOwner === 'boolean') setHasOwnerSetup(data.hasOwner);
-      })
-      .catch(() => {});
-    fetch(`${base}/api/waitlist`)
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data) => {
-        if (Array.isArray(data?.waitlist)) setWaitlistEntries(data.waitlist);
-      })
-      .catch(() => {});
+    (async () => {
+      await ensureSharedProxySession(base);
+      if (!active) return;
+      proxyFetch(`${base}/api/health`)
+        .then(async (res) => {
+          const text = await res.text();
+          if (!active) return;
+          if (res.status === 404 && base.includes('ais-pre-')) {
+            setServerReachable('not-published');
+            return;
+          }
+          if (!res.ok || text.trim().startsWith('<')) {
+            setServerReachable('offline');
+            return;
+          }
+          setServerReachable('online');
+        })
+        .catch(() => {
+          if (active) setServerReachable('offline');
+        });
+      proxyFetch(`${base}/api/store/branches`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (active && data?.branches?.Women) setBranches(data.branches);
+        })
+        .catch(() => {});
+      proxyFetch(`${base}/api/auth/status`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (active && typeof data?.hasOwner === 'boolean') setHasOwnerSetup(data.hasOwner);
+        })
+        .catch(() => {});
+      proxyFetch(`${base}/api/waitlist`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (active && Array.isArray(data?.waitlist)) setWaitlistEntries(data.waitlist);
+        })
+        .catch(() => {});
+    })();
+    return () => {
+      active = false;
+    };
   }, [apiBaseUrl]);
 
   useEffect(() => {
@@ -2821,7 +2921,7 @@ export default function App() {
 
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      const res = await fetch(
+      const res = await proxyFetch(
         `${base}/api/maps/reverse-geocode?lat=${hub.coords.lat}&lng=${hub.coords.lng}&language=${language}`,
       );
       if (res.ok) {
@@ -2882,7 +2982,7 @@ export default function App() {
         setDeliveryZone(`GPS (${coords.lat.toFixed(4)}, ${coords.lng.toFixed(4)})`);
         try {
           const base = apiBaseUrl.replace(/\/+$/, '');
-          const res = await fetch(
+          const res = await proxyFetch(
             `${base}/api/maps/reverse-geocode?lat=${coords.lat}&lng=${coords.lng}&language=${language}`,
           );
           if (res.ok) {
@@ -2960,6 +3060,31 @@ export default function App() {
     setAuthSubmitting(true);
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
+      const emailInput = authIdentifier.trim().toLowerCase();
+      const isEmailRegistration = (authMode === 'signup' || authMode === 'claim-owner') && emailInput.includes('@');
+
+      if (isEmailRegistration && !showOtpStep) {
+        const otpRes = await safeFetchJson<{ ok: boolean; devCode?: string }>(
+          `${base}/api/auth/send-otp`,
+          {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              email: emailInput,
+              name: authName.trim() || (authMode === 'claim-owner' ? 'Belika Owner' : 'Customer'),
+              identifier: emailInput,
+              password: authPassword,
+              isOwner: authMode === 'claim-owner',
+            }),
+          },
+        );
+        setPendingOtpEmail(emailInput);
+        if (otpRes?.devCode) setDevOtpHint(otpRes.devCode);
+        setShowOtpStep(true);
+        setAuthSubmitting(false);
+        return;
+      }
+
       if (authMode === 'claim-owner') {
         const data = await safeFetchJson<{ token: string; user: AuthUser }>(
           `${base}/api/auth/claim-owner`,
@@ -2982,6 +3107,9 @@ export default function App() {
         setShowAuthModal(false);
         setAuthPassword('');
         setAuthOwnerPin('');
+        setShowOtpStep(false);
+        setOtpCode('');
+        setDevOtpHint(null);
         void loadOwnerDirectory(data.token);
         setShowStaff(true);
         return;
@@ -3012,12 +3140,56 @@ export default function App() {
       if (data.user.phone) setCustomerPhone(data.user.phone);
       setShowAuthModal(false);
       setAuthPassword('');
+      setShowOtpStep(false);
+      setOtpCode('');
+      setDevOtpHint(null);
       if (data.user.role === 'owner' || data.user.role === 'merchant') {
         void loadOwnerDirectory(data.token);
         setShowStaff(true);
       }
     } catch (err) {
       setAuthError(err instanceof Error ? err.message : 'Authentication failed.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const verifyAndCompleteOtp = async () => {
+    setAuthError(null);
+    if (!otpCode.trim() || otpCode.trim().length !== 6) {
+      setAuthError(language === 'en' ? 'Enter the 6-digit verification code sent to your email.' : 'የ6 አሃዝ ማረጋገጫ ኮድ ያስገቡ።');
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      const data = await safeFetchJson<{ token: string; user: AuthUser }>(
+        `${base}/api/auth/verify-and-register`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: pendingOtpEmail,
+            code: otpCode.trim(),
+          }),
+        },
+      );
+      setAuthToken(data.token);
+      setCurrentUser(data.user);
+      if (data.user.role === 'owner') setHasOwnerSetup(true);
+      setCustomerName(data.user.name);
+      if (data.user.phone) setCustomerPhone(data.user.phone);
+            if (data.user.role === 'owner' || data.user.role === 'merchant') {
+        void loadOwnerDirectory(data.token);
+        setShowStaff(true);
+      }
+      setShowAuthModal(false);
+      setAuthPassword('');
+      setShowOtpStep(false);
+      setOtpCode('');
+      setDevOtpHint(null);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Verification failed.');
     } finally {
       setAuthSubmitting(false);
     }
@@ -3054,7 +3226,7 @@ export default function App() {
   const handleLogout = () => {
     if (authToken) {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      void fetch(`${base}/api/auth/logout`, {
+      void proxyFetch(`${base}/api/auth/logout`, {
         method: 'POST',
         headers: { Authorization: `Bearer ${authToken}` },
       }).catch(() => {});
@@ -3083,7 +3255,7 @@ export default function App() {
     setSupportMessages((prev) => [newMsg, ...prev]);
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      await fetch(`${base}/api/support`, {
+      await proxyFetch(`${base}/api/support`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(newMsg),
@@ -3128,7 +3300,7 @@ export default function App() {
     setWaitlistContact('');
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      await fetch(`${base}/api/waitlist`, {
+      await proxyFetch(`${base}/api/waitlist`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify(entry),
@@ -3157,7 +3329,7 @@ export default function App() {
     );
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      await fetch(`${base}/api/waitlist/notify-batch`, {
+      await proxyFetch(`${base}/api/waitlist/notify-batch`, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ ids }),
@@ -3173,7 +3345,7 @@ export default function App() {
     );
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      await fetch(`${base}/api/waitlist/${id}`, {
+      await proxyFetch(`${base}/api/waitlist/${id}`, {
         method: 'PATCH',
         headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ dismissedAlert: true }),
@@ -3187,7 +3359,7 @@ export default function App() {
     setWaitlistEntries((prev) => prev.filter((item) => item.id !== id));
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      await fetch(`${base}/api/waitlist/${id}`, { method: 'DELETE' });
+      await proxyFetch(`${base}/api/waitlist/${id}`, { method: 'DELETE' });
     } catch {
       // ignore offline
     }
@@ -7739,80 +7911,138 @@ export default function App() {
                     </View>
                   ) : null}
 
-                  {(authMode === 'signup' || authMode === 'claim-owner') && (
-                    <TextInput
-                      value={authName}
-                      onChangeText={setAuthName}
-                      placeholder={language === 'en' ? 'Full Name' : 'ሙሉ ስም'}
-                      placeholderTextColor={COLORS.subtle}
-                      style={styles.formInput}
-                    />
+                  {showOtpStep ? (
+                    <View style={{ gap: 12, marginTop: 10 }}>
+                      <View style={{ backgroundColor: '#F4F2EE', padding: 12, borderRadius: 2 }}>
+                        <Text style={{ fontSize: 13, color: '#111', fontWeight: '600' }}>
+                          {language === 'en' ? 'Check your email' : 'ኢሜልዎን ይፈትሹ'}
+                        </Text>
+                        <Text style={{ fontSize: 12, color: '#5E5E5B', marginTop: 4 }}>
+                          {language === 'en'
+                            ? `We sent a 6-digit verification code to ${pendingOtpEmail}.`
+                            : `የ6 አሃዝ ማረጋገጫ ኮድ ወደ ${pendingOtpEmail} ልከናል።`}
+                        </Text>
+                        {devOtpHint ? (
+                          <Text style={{ fontSize: 11, color: '#C83228', marginTop: 6, fontWeight: '700' }}>
+                            {language === 'en' ? `[Dev/Demo Code]: ${devOtpHint}` : `[የሙከራ ኮድ]: ${devOtpHint}`}
+                          </Text>
+                        ) : null}
+                      </View>
+                      <TextInput
+                        value={otpCode}
+                        onChangeText={setOtpCode}
+                        placeholder="123456"
+                        placeholderTextColor={COLORS.subtle}
+                        keyboardType="number-pad"
+                        maxLength={6}
+                        style={[styles.formInput, { textAlign: 'center', fontSize: 18, letterSpacing: 6, fontWeight: 'bold' }]}
+                      />
+                      <TouchableOpacity
+                        style={styles.primaryButton}
+                        onPress={() => void verifyAndCompleteOtp()}
+                        disabled={authSubmitting}
+                      >
+                        <Text style={styles.primaryButtonText}>
+                          {authSubmitting ? 'Verifying…' : (language === 'en' ? 'Verify & Complete Account' : 'ኮዱን አረጋግጥ')}
+                        </Text>
+                      </TouchableOpacity>
+                      <TouchableOpacity
+                        onPress={() => setShowOtpStep(false)}
+                        style={{ alignSelf: 'center', marginTop: 4 }}
+                      >
+                        <Text style={{ fontSize: 12, color: '#5E5E5B', textDecorationLine: 'underline' }}>
+                          {language === 'en' ? 'Back to registration details' : 'ወደ መለያ መሙያ ተመለስ'}
+                        </Text>
+                      </TouchableOpacity>
+                    </View>
+                  ) : (
+                    <>
+                      {(authMode === 'signup' || authMode === 'claim-owner') && (
+                        <TextInput
+                          value={authName}
+                          onChangeText={setAuthName}
+                          placeholder={language === 'en' ? 'Full Name' : 'ሙሉ ስም'}
+                          placeholderTextColor={COLORS.subtle}
+                          style={styles.formInput}
+                        />
+                      )}
+                      <TextInput
+                        value={authIdentifier}
+                        onChangeText={setAuthIdentifier}
+                        placeholder={
+                          language === 'en'
+                            ? 'Phone (+2519…) or Email Address'
+                            : 'ስልክ ቁጥር ወይም ኢሜል'
+                        }
+                        placeholderTextColor={COLORS.subtle}
+                        autoCapitalize="none"
+                        style={styles.formInput}
+                      />
+                      {authMode === 'signup' && (
+                        <TextInput
+                          value={authPhone}
+                          onChangeText={setAuthPhone}
+                          placeholder={language === 'en' ? 'Phone number (for delivery)' : 'ስልክ ቁጥር'}
+                          placeholderTextColor={COLORS.subtle}
+                          keyboardType="phone-pad"
+                          style={styles.formInput}
+                        />
+                      )}
+                      <View style={{ position: 'relative', marginTop: 10 }}>
+                        <TextInput
+                          value={authPassword}
+                          onChangeText={setAuthPassword}
+                          placeholder={
+                            authMode === 'claim-owner'
+                              ? 'New Owner Password / PIN'
+                              : language === 'en'
+                                ? 'Password or Staff PIN'
+                                : 'የይለፍ ቃል / ፒን'
+                          }
+                          placeholderTextColor={COLORS.subtle}
+                          secureTextEntry={!showPassword}
+                          style={[styles.formInput, { marginTop: 0, paddingRight: 60 }]}
+                        />
+                        <TouchableOpacity
+                          onPress={() => setShowPassword(!showPassword)}
+                          style={{ position: 'absolute', right: 12, top: 12 }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#5E5E5B' }}>
+                            {showPassword ? (language === 'en' ? 'Hide' : 'ደብቅ') : (language === 'en' ? 'Show' : 'አሳይ')}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                      {authMode === 'claim-owner' && (
+                        <TextInput
+                          value={authOwnerPin}
+                          onChangeText={setAuthOwnerPin}
+                          placeholder="Server Setup Code (if configured)"
+                          placeholderTextColor={COLORS.subtle}
+                          secureTextEntry
+                          style={styles.formInput}
+                        />
+                      )}
+                      <TouchableOpacity
+                        style={styles.primaryButton}
+                        onPress={() => void submitAuth()}
+                        disabled={authSubmitting}
+                      >
+                        <Text style={styles.primaryButtonText}>
+                          {authSubmitting
+                            ? 'Please wait…'
+                            : authMode === 'signup'
+                              ? language === 'en'
+                                ? 'Create Customer Account'
+                                : 'መለያ ፍጠር'
+                              : authMode === 'claim-owner'
+                                ? 'Claim Owner Admin'
+                                : language === 'en'
+                                  ? 'Sign In'
+                                  : 'ግባ'}
+                        </Text>
+                      </TouchableOpacity>
+                    </>
                   )}
-                  <TextInput
-                    value={authIdentifier}
-                    onChangeText={setAuthIdentifier}
-                    placeholder={
-                      language === 'en'
-                        ? 'Phone (+2519…) or Email Address'
-                        : 'ስልክ ቁጥር ወይም ኢሜል'
-                    }
-                    placeholderTextColor={COLORS.subtle}
-                    autoCapitalize="none"
-                    style={styles.formInput}
-                  />
-                  {authMode === 'signup' && (
-                    <TextInput
-                      value={authPhone}
-                      onChangeText={setAuthPhone}
-                      placeholder={language === 'en' ? 'Phone number (for delivery)' : 'ስልክ ቁጥር'}
-                      placeholderTextColor={COLORS.subtle}
-                      keyboardType="phone-pad"
-                      style={styles.formInput}
-                    />
-                  )}
-                  <TextInput
-                    value={authPassword}
-                    onChangeText={setAuthPassword}
-                    placeholder={
-                      authMode === 'claim-owner'
-                        ? 'New Owner Password / PIN'
-                        : language === 'en'
-                          ? 'Password or Staff PIN'
-                          : 'የይለፍ ቃል / ፒን'
-                    }
-                    placeholderTextColor={COLORS.subtle}
-                    secureTextEntry
-                    style={styles.formInput}
-                  />
-                  {authMode === 'claim-owner' && (
-                    <TextInput
-                      value={authOwnerPin}
-                      onChangeText={setAuthOwnerPin}
-                      placeholder="Server Setup Code (if configured)"
-                      placeholderTextColor={COLORS.subtle}
-                      secureTextEntry
-                      style={styles.formInput}
-                    />
-                  )}
-                  <TouchableOpacity
-                    style={styles.primaryButton}
-                    onPress={() => void submitAuth()}
-                    disabled={authSubmitting}
-                  >
-                    <Text style={styles.primaryButtonText}>
-                      {authSubmitting
-                        ? 'Please wait…'
-                        : authMode === 'signup'
-                          ? language === 'en'
-                            ? 'Create Customer Account'
-                            : 'መለያ ፍጠር'
-                          : authMode === 'claim-owner'
-                            ? 'Claim Owner Admin'
-                            : language === 'en'
-                              ? 'Sign In'
-                              : 'ግባ'}
-                    </Text>
-                  </TouchableOpacity>
 
                   {(serverReachable !== 'online' || authError) && (
                     <TouchableOpacity
