@@ -6,12 +6,36 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import JSZip from 'jszip';
 import { getConfiguredAiSources, runAutoSwitchingAi } from './serverAiRouter.ts';
+import { DEFAULT_SERVER_CATALOG } from './serverCatalogSeed.ts';
+import {
+  BelikaStoreDatabase,
+  scryptHashAsync,
+  scryptVerifyAsync,
+  type PaymentVerificationStatus,
+  type StoredAccount,
+  type StoredOrder,
+  type StoredOrderItem,
+  type StoredPromo,
+  type StoredRole,
+  type StoredSupport,
+  type StoredWaitlist,
+} from './serverDb.ts';
+import {
+  buildOtpEmailHtml,
+  hasFreeEmailProviderConfigured,
+  sendFreeExpoPushNotification,
+  sendFreeTransactionalEmail,
+} from './serverNotify.ts';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
 
 const PORT = Number(process.env.PORT) || 3000;
 const IS_PRODUCTION = process.env.NODE_ENV === 'production';
+const FREE_DELIVERY_THRESHOLD_ETB = 5000;
+const ADDIS_STANDARD_DELIVERY_FEE_ETB = 300;
+const REGIONAL_DELIVERY_FEE_ETB = 280;
+const SESSION_COOKIE_NAME = 'belika_session';
 
 const ALLOWED_IMAGE_MIME = new Set([
   'image/jpeg',
@@ -95,197 +119,145 @@ function normalizeColors(colors: unknown): Array<{ name: string; nameAm: string;
   });
 }
 
-async function startServer() {
+export type CreateAppOptions = {
+  dbPath?: string;
+  attachVite?: boolean;
+};
+
+export async function createApp(options: CreateAppOptions = {}) {
   const app = express();
+  app.set('trust proxy', true);
   const STORE_DATA_FILE = path.resolve(__dirname, '.belika_store_data.json');
 
-  type StoredRole = 'customer' | 'merchant' | 'owner';
-  type StoredAccount = {
-    id: string;
-    name: string;
-    identifier: string;
-    phone?: string;
-    email?: string;
-    role: StoredRole;
-    assignedBranch: 'All' | 'Men' | 'Women' | 'Kids';
-    active: boolean;
-    salt: string;
-    passwordHash: string;
-    createdAt: string;
+  const DEFAULT_BANK_ACCOUNTS: Record<string, string> = {
+    boa: '150114877',
+    cbe: '',
+    awash: '',
+    dashen: '',
+    wegagen: '',
+    hibret: '',
+    zemen: '',
+    nib: '',
+    coop: '',
+    bunna: '',
+    enat: '',
+    berhan: '',
+    oromia: '',
+    abay: '',
+    amhara: '',
   };
-  type StoredSupport = {
-    id: string;
-    orderId?: string;
-    customerName: string;
-    contact: string;
-    department?: string;
-    topic: string;
-    message: string;
-    reply?: string;
-    status: 'open' | 'resolved';
-    createdAt: string;
-  };
-  type StoredWaitlist = {
-    id: string;
-    productId: string;
-    productName: string;
-    variantId?: string;
-    size: string;
-    color: string;
-    email?: string;
-    phone?: string;
-    createdAt: string;
-    notifiedAt?: string;
-    dismissedAlert?: boolean;
-    status: 'pending' | 'notified';
-  };
-  type StoredOrderItem = {
-    id: string;
-    productId: string;
-    productName: string;
-    variantId: string;
-    size: string;
-    color: string;
-    quantity: number;
-    unitPrice: number;
-    customNote?: string;
-  };
-  type StoredOrder = {
-    id: string;
-    userId?: string;
-    customerName: string;
-    customerPhone: string;
-    customerEmail?: string;
-    fulfillment: 'pickup' | 'delivery';
-    deliveryProvider?: string;
-    deliveryCity?: string;
-    deliverySubcity?: string;
-    paymentMethod?: 'cod' | 'telebirr' | 'cbe';
-    paymentReference?: string;
-    paymentProofImage?: string;
-    promoCode?: string;
-    discountAmount?: number;
-    deliveryAddress?: string;
-    deliveryLandmark?: string;
-    deliveryCoords?: { lat: number; lng: number };
-    deliveryZone?: string;
-    deliveryDistanceKm?: number;
-    estimatedDeliveryFee?: number;
-    items: StoredOrderItem[];
-    subtotal: number;
-    total: number;
-    status: 'requested' | 'confirmed' | 'out-for-delivery' | 'completed' | 'cancelled';
-    statusUpdatedAt?: string;
-    createdAt: string;
-  };
-  type PersistedStore = {
-    accounts: StoredAccount[];
-    branches: Record<string, Record<string, unknown>>;
-    supportMessages: StoredSupport[];
-    waitlist: StoredWaitlist[];
-    orders: StoredOrder[];
-    products: Array<Record<string, unknown>> | null;
-  };
+
+  const VALID_PAYMENT_METHODS = new Set([
+    'cod',
+    'telebirr',
+    'chapa',
+    ...Object.keys(DEFAULT_BANK_ACCOUNTS),
+  ]);
 
   const DEFAULT_SERVER_BRANCHES: Record<string, Record<string, unknown>> = {
     Women: {
       department: 'Women',
       title: 'Belika Women Boutique',
       titleAm: 'ቤሊካ ሴቶች ቡቲክ',
-      address: 'Bole Medhanialem · Morning Star Mall Area, 2nd Floor',
-      addressAm: 'ቦሌ መድኃኔዓለም · ሞርኒንግ ስታር አካባቢ፣ 2ኛ ፎቅ',
-      landmark: 'Near Bole Medhanialem Church',
-      landmarkAm: 'ቦሌ መድኃኔዓለም ቤተክርስቲያን አጠገብ',
-      salesPhone: '+251 911 24 00 11',
-      supportPhone: '+251 911 24 00 99',
-      telegramChannel: 'https://t.me/a_z0blc',
-      telegramSupport: 'https://t.me/a_z0blc',
-      tiktokUrl: 'https://www.tiktok.com/@belika.women',
-      mapsUrl: 'https://www.google.com/maps/search/?api=1&query=8.9974,38.7868',
-      coords: { lat: 8.9974, lng: 38.7868 },
+      address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+      addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+      landmark: 'Megenagna Square · Genet Commercial Center',
+      landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+      salesPhone: '0917229698',
+      supportPhone: '0916084404',
+      telegramChannel: 'https://t.me/belikawomen',
+      telegramSupport: 'https://t.me/belikawomen',
+      tiktokUrl: '',
+      mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
+      coords: { lat: 9.0205, lng: 38.8022 },
       hours: 'Mon–Sat 9:00 AM – 8:00 PM',
       hoursAm: 'ሰኞ–ቅዳሜ 3:00–2:00',
-      telebirrAccount: '0911-240-011',
-      cbeAccount: '1000-2400-11001',
+      telebirrAccount: '0917229698',
+      cbeAccount: '',
+      bankAccounts: { ...DEFAULT_BANK_ACCOUNTS },
     },
     Men: {
       department: 'Men',
       title: 'Belika Man Flagship',
       titleAm: 'ቤሊካ ወንዶች መደብር',
-      address: 'Bole Olympia · Dembel City Center Wing, Ground Floor',
-      addressAm: 'ቦሌ ኦሎምፒያ · ደምበል ሲቲ ሴንተር፣ ምድር ቤት',
-      landmark: 'Opposite Olympia Traffic Light',
-      landmarkAm: 'ኦሎምፒያ መብራት ፊት ለፊት',
-      salesPhone: '+251 911 24 00 22',
-      supportPhone: '+251 911 24 00 99',
-      telegramChannel: 'https://t.me/Belika2016',
-      telegramSupport: 'https://t.me/Belika2016',
-      tiktokUrl: 'https://www.tiktok.com/@belika.man',
-      mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0054,38.7636',
-      coords: { lat: 9.0054, lng: 38.7636 },
+      address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+      addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+      landmark: 'Megenagna Square · Genet Commercial Center',
+      landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+      salesPhone: '0917229698',
+      supportPhone: '0916084404',
+      telegramChannel: 'https://t.me/belikaman',
+      telegramSupport: 'https://t.me/belikaman',
+      tiktokUrl: '',
+      mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
+      coords: { lat: 9.0205, lng: 38.8022 },
       hours: 'Mon–Sat 9:00 AM – 8:30 PM',
       hoursAm: 'ሰኞ–ቅዳሜ 3:00–2:30',
-      telebirrAccount: '0911-240-022',
-      cbeAccount: '1000-2400-22002',
+      telebirrAccount: '0917229698',
+      cbeAccount: '',
+      bankAccounts: { ...DEFAULT_BANK_ACCOUNTS },
     },
     Kids: {
       department: 'Kids',
       title: 'Belika Kids Corner',
       titleAm: 'ቤሊካ ልጆች ክፍል',
-      address: 'Megenagna · Zefmesh Grand Mall, 3rd Floor',
-      addressAm: 'መገናኛ · ዘፍመሽ ግራንድ ሞል፣ 3ኛ ፎቅ',
-      landmark: 'Near Megenagna Square',
-      landmarkAm: 'መገናኛ አደባባይ አጠገብ',
-      salesPhone: '+251 911 24 00 33',
-      supportPhone: '+251 911 24 00 99',
-      telegramChannel: 'https://t.me/KB05q',
-      telegramSupport: 'https://t.me/KB05q',
-      tiktokUrl: 'https://www.tiktok.com/@belika.kids',
+      address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+      addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+      landmark: 'Megenagna Square · Genet Commercial Center',
+      landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+      salesPhone: '0917229698',
+      supportPhone: '0916084404',
+      telegramChannel: 'https://t.me/belikakids',
+      telegramSupport: 'https://t.me/belikakids',
+      tiktokUrl: '',
       mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
       coords: { lat: 9.0205, lng: 38.8022 },
       hours: 'Mon–Sat 9:30 AM – 7:30 PM',
       hoursAm: 'ሰኞ–ቅዳሜ 3:30–1:30',
-      telebirrAccount: '0911-240-033',
-      cbeAccount: '1000-2400-33003',
+      telebirrAccount: '0917229698',
+      cbeAccount: '',
+      bankAccounts: { ...DEFAULT_BANK_ACCOUNTS },
     },
   };
 
-  function loadPersistedStore(): PersistedStore {
-    try {
-      if (fs.existsSync(STORE_DATA_FILE)) {
-        const parsed = JSON.parse(fs.readFileSync(STORE_DATA_FILE, 'utf8')) as Partial<PersistedStore>;
-        return {
-          accounts: Array.isArray(parsed.accounts) ? parsed.accounts : [],
-          branches: parsed.branches && typeof parsed.branches === 'object' ? parsed.branches : DEFAULT_SERVER_BRANCHES,
-          supportMessages: Array.isArray(parsed.supportMessages) ? parsed.supportMessages : [],
-          waitlist: Array.isArray(parsed.waitlist) ? parsed.waitlist : [],
-          orders: Array.isArray(parsed.orders) ? parsed.orders : [],
-          products: Array.isArray(parsed.products) ? parsed.products : null,
-        };
+  const resolvedDbPath = options.dbPath ?? (process.env.BELIKA_DB_PATH?.trim() || undefined);
+  const db = new BelikaStoreDatabase(__dirname, DEFAULT_SERVER_BRANCHES, STORE_DATA_FILE, resolvedDbPath);
+
+  const rateLimitBuckets = new Map<string, number[]>();
+  function checkRateLimit(bucketKey: string, maxRequests: number, windowMs: number): boolean {
+    const now = Date.now();
+    if (rateLimitBuckets.size > 1500) {
+      for (const [key, timestamps] of rateLimitBuckets.entries()) {
+        const fresh = timestamps.filter((ts) => now - ts < windowMs);
+        if (fresh.length === 0) rateLimitBuckets.delete(key);
+        else rateLimitBuckets.set(key, fresh);
       }
-    } catch {
-      // Fallback to defaults
     }
-    return {
-      accounts: [],
-      branches: DEFAULT_SERVER_BRANCHES,
-      supportMessages: [],
-      waitlist: [],
-      orders: [],
-      products: null,
-    };
+    const hits = (rateLimitBuckets.get(bucketKey) ?? []).filter((ts) => now - ts < windowMs);
+    if (hits.length >= maxRequests) {
+      rateLimitBuckets.set(bucketKey, hits);
+      return false;
+    }
+    hits.push(now);
+    rateLimitBuckets.set(bucketKey, hits);
+    return true;
   }
 
-  let storeData: PersistedStore = loadPersistedStore();
-  function savePersistedStore() {
-    try {
-      fs.writeFileSync(STORE_DATA_FILE, JSON.stringify(storeData, null, 2), 'utf8');
-    } catch {
-      // Ignore write failures in read-only runtimes
-    }
+  function getClientIp(req: express.Request): string {
+    return req.ip || req.socket?.remoteAddress || 'unknown';
   }
 
-  const activeTokens = new Map<string, string>(); // token -> accountId
+  const allowDemoOtp = () =>
+    !hasFreeEmailProviderConfigured() && process.env.ALLOW_DEMO_OTP !== 'false';
+
+  const getAdminPasscode = () => (process.env.BELIKA_ADMIN_PASSCODE || '').trim();
+
+  function verifyPasscodeMatch(provided: string, expected: string): boolean {
+    const a = Buffer.from(provided);
+    const b = Buffer.from(expected);
+    if (a.length !== b.length || a.length === 0) return false;
+    return crypto.timingSafeEqual(a, b);
+  }
 
   function normalizeIdentifier(raw: unknown): string {
     return String(raw ?? '').trim().toLowerCase().replace(/\s+/g, '');
@@ -299,17 +271,12 @@ async function startServer() {
     return digits;
   }
 
-  function hashSecret(secret: string, salt?: string): { salt: string; hash: string } {
-    const useSalt = salt || crypto.randomBytes(16).toString('hex');
-    const derived = crypto.scryptSync(secret, useSalt, 64).toString('hex');
-    return { salt: useSalt, hash: derived };
+  function hashSecret(secret: string, salt?: string): Promise<{ salt: string; hash: string }> {
+    return scryptHashAsync(secret, salt, 64);
   }
 
-  function verifySecret(secret: string, salt: string, expectedHex: string): boolean {
-    const derived = crypto.scryptSync(secret, salt, 64);
-    const expected = Buffer.from(expectedHex, 'hex');
-    if (derived.length !== expected.length) return false;
-    return crypto.timingSafeEqual(derived, expected);
+  function verifySecret(secret: string, salt: string, expectedHex: string): Promise<boolean> {
+    return scryptVerifyAsync(secret, salt, expectedHex, 64);
   }
 
   function toPublicUser(acc: StoredAccount) {
@@ -340,21 +307,145 @@ async function startServer() {
     return fallback;
   }
 
-  function getAuthAccount(req: express.Request): StoredAccount | null {
-    const authHeader = req.headers.authorization;
-    if (!authHeader || !authHeader.startsWith('Bearer ')) return null;
-    const token = authHeader.slice(7).trim();
-    const accountId = activeTokens.get(token);
-    if (!accountId) return null;
-    const acc = storeData.accounts.find((a) => a.id === accountId && a.active);
-    return acc || null;
+  function sanitizeOptionalHttpUrl(raw: unknown, fallback: string): string {
+    if (raw === undefined || raw === null) return fallback;
+    const val = String(raw).trim();
+    if (!val) return '';
+    return sanitizeHttpUrl(val, fallback);
   }
 
-  // Allow cross-origin requests from Expo Go mobile app on Android / Termux
+  function parseCookies(req: express.Request): Record<string, string> {
+    const header = req.headers.cookie;
+    if (!header) return {};
+    const out: Record<string, string> = {};
+    for (const part of header.split(';')) {
+      const eq = part.indexOf('=');
+      if (eq <= 0) continue;
+      const key = part.slice(0, eq).trim();
+      const val = part.slice(eq + 1).trim();
+      if (key) {
+        try {
+          out[key] = decodeURIComponent(val);
+        } catch {
+          out[key] = val;
+        }
+      }
+    }
+    return out;
+  }
+
+  function isHttpsRequest(req: express.Request): boolean {
+    if (req.secure) return true;
+    const proto = String(req.headers['x-forwarded-proto'] ?? '').split(',')[0].trim().toLowerCase();
+    return proto === 'https';
+  }
+
+  function setSessionCookie(req: express.Request, res: express.Response, token: string) {
+    const isHttps = isHttpsRequest(req);
+    const parts = [
+      `${SESSION_COOKIE_NAME}=${encodeURIComponent(token)}`,
+      'Path=/',
+      'HttpOnly',
+      'Max-Age=2592000',
+    ];
+    if (isHttps) {
+      parts.push('Secure', 'SameSite=None', 'Partitioned');
+    } else {
+      parts.push('SameSite=Lax');
+    }
+    res.setHeader('Set-Cookie', parts.join('; '));
+  }
+
+  function clearSessionCookie(req: express.Request, res: express.Response) {
+    const isHttps = isHttpsRequest(req);
+    const parts = [
+      `${SESSION_COOKIE_NAME}=`,
+      'Path=/',
+      'HttpOnly',
+      'Max-Age=0',
+    ];
+    if (isHttps) {
+      parts.push('Secure', 'SameSite=None', 'Partitioned');
+    } else {
+      parts.push('SameSite=Lax');
+    }
+    res.setHeader('Set-Cookie', parts.join('; '));
+  }
+
+  function getAuthAccount(req: express.Request): StoredAccount | null {
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.slice(7).trim();
+      if (token) return db.getAccountBySessionToken(token);
+    }
+    const cookies = parseCookies(req);
+    const cookieToken = cookies[SESSION_COOKIE_NAME];
+    if (!cookieToken) return null;
+
+    if (req.method !== 'GET' && req.method !== 'HEAD' && req.method !== 'OPTIONS') {
+      const origin = String(req.headers.origin ?? '').trim();
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      const hasCustomHeader = Boolean(req.headers['x-requested-with']);
+      if (origin && expectedHost) {
+        try {
+          const originHost = new URL(origin).host;
+          if (originHost !== expectedHost && !hasCustomHeader) {
+            return null;
+          }
+        } catch {
+          return null;
+        }
+      }
+    }
+    return db.getAccountBySessionToken(cookieToken);
+  }
+
+  function getCatalogForServer(): Array<Record<string, unknown>> {
+    const saved = db.getProducts();
+    if (Array.isArray(saved) && saved.length > 0) return saved;
+    return DEFAULT_SERVER_CATALOG as unknown as Array<Record<string, unknown>>;
+  }
+
+  function merchantCanAccessOrder(acc: StoredAccount, order: StoredOrder): boolean {
+    if (acc.role === 'owner' || acc.assignedBranch === 'All') return true;
+    const catalog = getCatalogForServer();
+    const orderDepartments = new Set<string>();
+    for (const line of order.items) {
+      const prod = catalog.find((p) => p.id === line.productId);
+      if (prod && typeof prod.department === 'string') {
+        orderDepartments.add(prod.department);
+      }
+    }
+    if (orderDepartments.size === 0) return true;
+    return orderDepartments.has(acc.assignedBranch);
+  }
+
+  const allowedOriginsSet = new Set(
+    (process.env.ALLOWED_ORIGINS || '')
+      .split(',')
+      .map((s) => s.trim())
+      .filter(Boolean),
+  );
+
+  // CORS handling: supports Expo Go (no Origin header) and credentialed Web requests without wildcard+credentials mismatch
   app.use('/api', (req, res, next) => {
-    res.setHeader('Access-Control-Allow-Origin', '*');
+    const origin = String(req.headers.origin ?? '').trim();
+    if (origin) {
+      const expectedHost = String(req.headers['x-forwarded-host'] || req.headers.host || '').split(',')[0].trim();
+      let sameHost = false;
+      try {
+        sameHost = new URL(origin).host === expectedHost;
+      } catch {
+        sameHost = false;
+      }
+      if (sameHost || allowedOriginsSet.has(origin) || !IS_PRODUCTION) {
+        res.setHeader('Access-Control-Allow-Origin', origin);
+        res.setHeader('Vary', 'Origin');
+        res.setHeader('Access-Control-Allow-Credentials', 'true');
+      }
+    }
     res.setHeader('Access-Control-Allow-Methods', 'GET, POST, PUT, PATCH, DELETE, OPTIONS');
-    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization');
+    res.setHeader('Access-Control-Allow-Headers', 'Content-Type, Authorization, X-Requested-With, Idempotency-Key');
     if (req.method === 'OPTIONS') {
       res.status(204).end();
       return;
@@ -362,7 +453,7 @@ async function startServer() {
     next();
   });
 
-  app.use(express.json({ limit: '25mb' }));
+  app.use(express.json({ limit: '15mb' }));
 
   app.get('/api/health', (_req, res) => {
     const aiSources = getConfiguredAiSources();
@@ -371,6 +462,9 @@ async function startServer() {
       aiConfigured: aiSources.length > 0,
       aiSources,
       mapsConfigured: Boolean(getUsableMapsApiKey()),
+      emailConfigured: hasFreeEmailProviderConfigured(),
+      chapaConfigured: Boolean(process.env.CHAPA_SECRET_KEY?.trim()),
+      database: 'sqlite',
     });
   });
 
@@ -380,32 +474,49 @@ async function startServer() {
 
   // Storefront Branch Directory & Auth Endpoints
   app.get('/api/store/branches', (_req, res) => {
-    res.json({ branches: storeData.branches });
+    res.json({ branches: db.getBranches() });
   });
 
   app.get('/api/auth/status', (_req, res) => {
-    const hasOwner = storeData.accounts.some((a) => a.role === 'owner' && a.active);
-    res.json({ hasOwner, passcodeRequired: false });
+    const hasOwner = db.hasActiveOwner();
+    res.json({
+      hasOwner,
+      passcodeRequired: Boolean(getAdminPasscode()),
+      emailConfigured: hasFreeEmailProviderConfigured(),
+      chapaConfigured: Boolean(process.env.CHAPA_SECRET_KEY?.trim()),
+    });
   });
 
-  app.post('/api/auth/claim-owner', (req, res) => {
-    const existingOwner = storeData.accounts.some((a) => a.role === 'owner' && a.active);
-    if (existingOwner) {
+  app.post('/api/auth/claim-owner', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`claim-owner:${ip}`, 8, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many activation attempts. Please wait a few minutes.' });
+      return;
+    }
+    if (db.hasActiveOwner()) {
       res.status(409).json({ error: 'An Owner Admin account already exists. Please sign in.' });
       return;
+    }
+    const adminPasscode = getAdminPasscode();
+    if (adminPasscode) {
+      const provided = String(req.body?.passcode ?? req.body?.ownerPin ?? '').trim();
+      if (!verifyPasscodeMatch(provided, adminPasscode)) {
+        res.status(403).json({ error: 'Valid admin setup passcode is required to activate Owner Admin.' });
+        return;
+      }
     }
     const name = String(req.body?.name ?? '').trim();
     const identifier = normalizeIdentifier(req.body?.identifier);
     const password = String(req.body?.password ?? '');
-    if (!name || !identifier || password.length < 4) {
-      res.status(400).json({ error: 'Name, phone/email login, and password (4+ chars) are required.' });
+    if (!name || !identifier || password.length < 6) {
+      res.status(400).json({ error: 'Name, phone/email login, and password (6+ chars) are required.' });
       return;
     }
-    if (storeData.accounts.some((a) => a.identifier === identifier)) {
+    if (db.findAccountByIdentifierOrEmail(identifier)) {
       res.status(409).json({ error: 'An account with this phone or email already exists.' });
       return;
     }
-    const { salt, hash } = hashSecret(password);
+    const { salt, hash } = await hashSecret(password);
     const account: StoredAccount = {
       id: `usr-${Date.now()}`,
       name,
@@ -419,26 +530,37 @@ async function startServer() {
       passwordHash: hash,
       createdAt: new Date().toISOString(),
     };
-    storeData.accounts.push(account);
-    savePersistedStore();
-    const token = crypto.randomBytes(32).toString('hex');
-    activeTokens.set(token, account.id);
+    const token = db.runInTransaction(() => {
+      if (db.hasActiveOwner()) return null;
+      db.upsertAccount(account);
+      return db.createSession(account.id);
+    });
+    if (!token) {
+      res.status(409).json({ error: 'An Owner Admin account already exists. Please sign in.' });
+      return;
+    }
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: toPublicUser(account) });
   });
 
-  app.post('/api/auth/register', (req, res) => {
+  app.post('/api/auth/register', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`reg:${ip}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many sign-up attempts. Please wait a few minutes.' });
+      return;
+    }
     const name = String(req.body?.name ?? '').trim();
     const identifier = normalizeIdentifier(req.body?.identifier);
     const password = String(req.body?.password ?? '');
-    if (!name || !identifier || password.length < 4) {
-      res.status(400).json({ error: 'Full name, phone or email, and a password (4+ chars) are required.' });
+    if (!name || !identifier || password.length < 6) {
+      res.status(400).json({ error: 'Full name, phone or email, and a password (6+ chars) are required.' });
       return;
     }
-    if (storeData.accounts.some((a) => a.identifier === identifier)) {
+    if (db.findAccountByIdentifierOrEmail(identifier)) {
       res.status(409).json({ error: 'This phone number or email is already registered. Please sign in.' });
       return;
     }
-    const { salt, hash } = hashSecret(password);
+    const { salt, hash } = await hashSecret(password);
     const account: StoredAccount = {
       id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
@@ -452,92 +574,121 @@ async function startServer() {
       passwordHash: hash,
       createdAt: new Date().toISOString(),
     };
-    storeData.accounts.push(account);
-    savePersistedStore();
-    const token = crypto.randomBytes(32).toString('hex');
-    activeTokens.set(token, account.id);
+    db.upsertAccount(account);
+    const token = db.createSession(account.id);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: toPublicUser(account) });
   });
 
-  const pendingOtps = new Map<string, { code: string; expiresAt: number; payload: any }>();
-
   app.post('/api/auth/send-otp', async (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`otp:${ip}:${email}`, 5, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many verification code requests. Please wait 15 minutes.' });
+      return;
+    }
     if (!email || !email.includes('@')) {
       res.status(400).json({ error: 'Valid email address is required for OTP verification.' });
       return;
     }
-    if (storeData.accounts.some((a) => a.identifier === email || a.email === email)) {
+    if (db.findAccountByIdentifierOrEmail(email)) {
       res.status(409).json({ error: 'An account with this email already exists. Please sign in.' });
       return;
     }
-    const code = Math.floor(100000 + Math.random() * 900000).toString();
-    const expiresAt = Date.now() + 10 * 60 * 1000;
-    pendingOtps.set(email, { code, expiresAt, payload: req.body });
-
-    const resendKey = process.env.RESEND_API_KEY?.trim();
-    if (resendKey) {
-      try {
-        await fetch('https://api.resend.com/emails', {
-          method: 'POST',
-          headers: {
-            'Content-Type': 'application/json',
-            Authorization: `Bearer ${resendKey}`,
-          },
-          body: JSON.stringify({
-            from: 'Belika Store <onboarding@resend.dev>',
-            to: [email],
-            subject: 'Your Belika Store Verification Code',
-            html: `<div style="font-family:Arial,sans-serif;padding:20px;background:#f9f8f6;color:#111;"><h2>Belika Store Verification</h2><p>Your 6-digit verification code is:</p><h1 style="color:#C83228;letter-spacing:4px;">${code}</h1><p>This code expires in 10 minutes.</p></div>`,
-          }),
-        });
-      } catch (err) {
-        console.warn('Could not send Resend OTP email:', err);
+    const wantsOwner = Boolean(req.body?.isOwner);
+    const adminPasscode = getAdminPasscode();
+    if (wantsOwner && adminPasscode) {
+      const provided = String(req.body?.passcode ?? req.body?.ownerPin ?? '').trim();
+      if (!verifyPasscodeMatch(provided, adminPasscode)) {
+        res.status(403).json({ error: 'Valid admin setup passcode is required to register as Owner Admin.' });
+        return;
       }
-    } else {
-      console.log(`[BELIKA OTP for ${email}]: ${code}`);
     }
 
-    res.json({ ok: true, message: 'Verification code sent to email.', devCode: code });
+    const code = crypto.randomInt(100000, 999999).toString();
+    const rawPassword = String(req.body?.password ?? '');
+    if (rawPassword.length < 6) {
+      res.status(400).json({ error: 'Password must be at least 6 characters.' });
+      return;
+    }
+    const { salt, hash } = await hashSecret(rawPassword);
+    db.savePendingOtp(email, 'register', code, {
+      name: String(req.body?.name ?? '').trim(),
+      identifier: normalizeIdentifier(req.body?.identifier || email),
+      passwordSalt: salt,
+      passwordHash: hash,
+      isOwner: wantsOwner,
+    });
+
+    const emailRes = await sendFreeTransactionalEmail({
+      to: email,
+      subject: 'Your Belika Store Verification Code',
+      html: buildOtpEmailHtml({ code, purpose: 'register' }),
+    });
+
+    const responseBody: Record<string, unknown> = {
+      ok: true,
+      emailSent: emailRes.sent,
+      demoMode: allowDemoOtp(),
+      message: emailRes.sent
+        ? 'Verification code sent to your email inbox.'
+        : 'Verification code ready (demo mode — add GMAIL_SMTP_APP_PASSWORD, BREVO_API_KEY, or RESEND_API_KEY for inbox delivery).',
+    };
+    if (allowDemoOtp() && !emailRes.sent) {
+      responseBody.devCode = code;
+      console.log(`[BELIKA OTP for ${email}]: ${code}`);
+    }
+    res.json(responseBody);
   });
 
-  app.post('/api/auth/verify-and-register', (req, res) => {
+  app.post('/api/auth/verify-and-register', async (req, res) => {
     const email = String(req.body?.email ?? '').trim().toLowerCase();
     const code = String(req.body?.code ?? '').trim();
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`verify-otp:${ip}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many verification attempts. Please wait a few minutes.' });
+      return;
+    }
     if (!email || !code) {
       res.status(400).json({ error: 'Email and verification code are required.' });
       return;
     }
-    const record = pendingOtps.get(email);
-    if (!record || Date.now() > record.expiresAt) {
-      pendingOtps.delete(email);
-      res.status(400).json({ error: 'Verification code expired or invalid. Please request a new code.' });
+    const otpResult = db.verifyAndConsumeOtp(email, 'register', code);
+    if (!otpResult.ok) {
+      res.status(400).json({ error: otpResult.error });
       return;
     }
-    if (record.code !== code) {
-      res.status(400).json({ error: 'Incorrect verification code. Please try again.' });
-      return;
-    }
-    pendingOtps.delete(email);
 
-    const data = record.payload || req.body;
-    const name = String(data?.name ?? '').trim();
+    const data = otpResult.payload || {};
+    const name = String(data?.name ?? '').trim() || 'Belika Customer';
     const identifier = normalizeIdentifier(data?.identifier || email);
-    const password = String(data?.password ?? '');
-    const isOwner = Boolean(data?.isOwner);
+    const wantsOwner = Boolean(data?.isOwner);
+    const isOwner = wantsOwner && !db.hasActiveOwner();
 
-    if (storeData.accounts.some((a) => a.identifier === identifier)) {
+    if (db.findAccountByIdentifierOrEmail(identifier)) {
       res.status(409).json({ error: 'An account with this phone or email already exists.' });
       return;
     }
 
-    const { salt, hash } = hashSecret(password);
+    let salt = String(data?.passwordSalt ?? '');
+    let hash = String(data?.passwordHash ?? '');
+    if (!salt || !hash) {
+      const fallbackPass = String(req.body?.password ?? '');
+      if (fallbackPass.length < 6) {
+        res.status(400).json({ error: 'Password must be at least 6 characters.' });
+        return;
+      }
+      const hashed = await hashSecret(fallbackPass);
+      salt = hashed.salt;
+      hash = hashed.hash;
+    }
+
     const account: StoredAccount = {
       id: `usr-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`,
       name,
       identifier,
       phone: identifier.includes('@') ? undefined : identifier,
-      email: email,
+      email,
       role: isOwner ? 'owner' : 'customer',
       assignedBranch: 'All',
       active: true,
@@ -545,22 +696,110 @@ async function startServer() {
       passwordHash: hash,
       createdAt: new Date().toISOString(),
     };
-    storeData.accounts.push(account);
-    savePersistedStore();
-    const token = crypto.randomBytes(32).toString('hex');
-    activeTokens.set(token, account.id);
+    db.upsertAccount(account);
+    const token = db.createSession(account.id);
+    setSessionCookie(req, res, token);
     res.status(201).json({ token, user: toPublicUser(account) });
   });
 
-  app.post('/api/auth/login', (req, res) => {
+  app.post('/api/auth/forgot-password', async (req, res) => {
+    const rawIdent = String(req.body?.identifier ?? req.body?.email ?? '').trim();
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`forgot:${ip}`, 6, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many password reset requests. Please wait 15 minutes.' });
+      return;
+    }
+    const cleanIdent = normalizeIdentifier(rawIdent);
+    if (!cleanIdent) {
+      res.status(400).json({ error: 'Enter your registered email address or phone number.' });
+      return;
+    }
+    const account = db.findAccountByIdentifierOrEmail(cleanIdent);
+    if (!account) {
+      res.status(404).json({ error: 'No account found with that email or phone.' });
+      return;
+    }
+    const targetEmail = account.email || (account.identifier.includes('@') ? account.identifier : '');
+    if (!targetEmail) {
+      res.status(400).json({
+        error:
+          'This phone-only account has no email address on file. Contact Belika Support to reset your PIN.',
+      });
+      return;
+    }
+
+    const code = crypto.randomInt(100000, 999999).toString();
+    db.savePendingOtp(targetEmail, 'reset-password', code, { accountId: account.id });
+
+    const emailRes = await sendFreeTransactionalEmail({
+      to: targetEmail,
+      subject: 'Belika Store Password Reset Code',
+      html: buildOtpEmailHtml({ code, purpose: 'reset-password' }),
+    });
+
+    const responseBody: Record<string, unknown> = {
+      ok: true,
+      email: targetEmail,
+      emailSent: emailRes.sent,
+      demoMode: allowDemoOtp(),
+      message: emailRes.sent
+        ? `Reset code sent to ${targetEmail}.`
+        : `Reset code generated for ${targetEmail}.`,
+    };
+    if (allowDemoOtp() && !emailRes.sent) {
+      responseBody.devCode = code;
+      console.log(`[BELIKA RESET OTP for ${targetEmail}]: ${code}`);
+    }
+    res.json(responseBody);
+  });
+
+  app.post('/api/auth/reset-password', async (req, res) => {
+    const email = String(req.body?.email ?? '').trim().toLowerCase();
+    const code = String(req.body?.code ?? '').trim();
+    const newPassword = String(req.body?.newPassword ?? '');
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`reset:${ip}`, 10, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many reset attempts. Please wait a few minutes.' });
+      return;
+    }
+    if (!email || !code || newPassword.length < 6) {
+      res.status(400).json({ error: 'Email, 6-digit code, and new password (6+ chars) are required.' });
+      return;
+    }
+    const otpResult = db.verifyAndConsumeOtp(email, 'reset-password', code);
+    if (!otpResult.ok) {
+      res.status(400).json({ error: otpResult.error });
+      return;
+    }
+    const account = db.findAccountByIdentifierOrEmail(email);
+    if (!account) {
+      res.status(404).json({ error: 'Account not found.' });
+      return;
+    }
+    const { salt, hash } = await hashSecret(newPassword);
+    account.salt = salt;
+    account.passwordHash = hash;
+    db.upsertAccount(account);
+    db.deleteAllSessionsForAccount(account.id);
+    const token = db.createSession(account.id);
+    setSessionCookie(req, res, token);
+    res.json({ ok: true, token, user: toPublicUser(account) });
+  });
+
+  app.post('/api/auth/login', async (req, res) => {
     const identifier = normalizeIdentifier(req.body?.identifier);
     const password = String(req.body?.password ?? '');
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`login:${ip}:${identifier}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many login attempts. Please wait 15 minutes.' });
+      return;
+    }
     if (!identifier || !password) {
       res.status(400).json({ error: 'Phone/email and password or PIN are required.' });
       return;
     }
-    const account = storeData.accounts.find((a) => a.identifier === identifier);
-    if (!account || !verifySecret(password, account.salt, account.passwordHash)) {
+    const account = db.findAccountByIdentifierOrEmail(identifier);
+    if (!account || !(await verifySecret(password, account.salt, account.passwordHash))) {
       res.status(401).json({ error: 'Invalid login credentials.' });
       return;
     }
@@ -568,8 +807,8 @@ async function startServer() {
       res.status(403).json({ error: 'This account is currently deactivated. Contact store admin.' });
       return;
     }
-    const token = crypto.randomBytes(32).toString('hex');
-    activeTokens.set(token, account.id);
+    const token = db.createSession(account.id);
+    setSessionCookie(req, res, token);
     res.json({ token, user: toPublicUser(account) });
   });
 
@@ -582,11 +821,54 @@ async function startServer() {
     res.json({ user: toPublicUser(acc) });
   });
 
+  app.post('/api/auth/push-token', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const token = String(req.body?.expoPushToken ?? '').trim();
+    if (!token.startsWith('ExponentPushToken[')) {
+      res.status(400).json({ error: 'Valid Expo push token is required.' });
+      return;
+    }
+    db.updateAccountPushToken(acc.id, token);
+    res.json({ ok: true });
+  });
+
   app.post('/api/auth/logout', (req, res) => {
     const authHeader = req.headers.authorization;
     if (authHeader?.startsWith('Bearer ')) {
-      activeTokens.delete(authHeader.slice(7).trim());
+      db.deleteSession(authHeader.slice(7).trim());
     }
+    const cookieToken = parseCookies(req)[SESSION_COOKIE_NAME];
+    if (cookieToken) {
+      db.deleteSession(cookieToken);
+    }
+    clearSessionCookie(req, res);
+    res.json({ ok: true });
+  });
+
+  app.get('/api/notifications', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc) {
+      res.status(401).json({ error: 'Sign in to view notifications.' });
+      return;
+    }
+    const notifications = db.getNotificationsForAccount(acc);
+    const unreadCount = notifications.filter((n) => !n.isRead).length;
+    res.json({ notifications, unreadCount });
+  });
+
+  app.post('/api/notifications/read', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc) {
+      res.status(401).json({ error: 'Authentication required.' });
+      return;
+    }
+    const notificationId =
+      typeof req.body?.id === 'string' && req.body.id.trim() ? req.body.id.trim() : undefined;
+    db.markNotificationsRead(acc, notificationId);
     res.json({ ok: true });
   });
 
@@ -596,13 +878,14 @@ async function startServer() {
       res.status(403).json({ error: 'Owner Admin access required.' });
       return;
     }
-    const staff = storeData.accounts
+    const staff = db
+      .getAllAccounts()
       .filter((a) => a.role === 'merchant' || a.role === 'owner')
       .map(toPublicUser);
     res.json({ staff });
   });
 
-  app.post('/api/admin/staff', (req, res) => {
+  app.post('/api/admin/staff', async (req, res) => {
     const acc = getAuthAccount(req);
     if (!acc || acc.role !== 'owner') {
       res.status(403).json({ error: 'Owner Admin access required.' });
@@ -610,7 +893,7 @@ async function startServer() {
     }
     const name = String(req.body?.name ?? '').trim();
     const identifier = normalizeIdentifier(req.body?.identifier);
-    const pin = String(req.body?.pin ?? '');
+    const pin = String(req.body?.pin ?? req.body?.password ?? '');
     const branchRaw = String(req.body?.assignedBranch ?? 'All');
     const assignedBranch: StoredAccount['assignedBranch'] =
       branchRaw === 'Men' || branchRaw === 'Women' || branchRaw === 'Kids' ? branchRaw : 'All';
@@ -619,8 +902,8 @@ async function startServer() {
       res.status(400).json({ error: 'Merchant name, login phone/email, and PIN (4+ digits/chars) are required.' });
       return;
     }
-    const existing = storeData.accounts.find((a) => a.identifier === identifier);
-    const { salt, hash } = hashSecret(pin);
+    const existing = db.findAccountByIdentifierOrEmail(identifier);
+    const { salt, hash } = await hashSecret(pin);
     if (existing) {
       if (existing.role === 'owner' && existing.id !== acc.id) {
         res.status(409).json({ error: 'Cannot overwrite another Owner account.' });
@@ -632,7 +915,7 @@ async function startServer() {
       existing.active = true;
       existing.salt = salt;
       existing.passwordHash = hash;
-      savePersistedStore();
+      db.upsertAccount(existing);
       res.json({ staff: toPublicUser(existing) });
       return;
     }
@@ -649,35 +932,35 @@ async function startServer() {
       passwordHash: hash,
       createdAt: new Date().toISOString(),
     };
-    storeData.accounts.push(created);
-    savePersistedStore();
+    db.upsertAccount(created);
     res.status(201).json({ staff: toPublicUser(created) });
   });
 
-  app.patch('/api/admin/staff/:id', (req, res) => {
+  app.patch('/api/admin/staff/:id', async (req, res) => {
     const acc = getAuthAccount(req);
     if (!acc || acc.role !== 'owner') {
       res.status(403).json({ error: 'Owner Admin access required.' });
       return;
     }
-    const target = storeData.accounts.find((a) => a.id === req.params.id);
+    const target = db.findAccountById(req.params.id);
     if (!target) {
       res.status(404).json({ error: 'Staff account not found.' });
       return;
     }
     if (typeof req.body?.active === 'boolean' && target.id !== acc.id) {
       target.active = req.body.active;
+      if (!target.active) db.deleteAllSessionsForAccount(target.id);
     }
     const branchRaw = String(req.body?.assignedBranch ?? '');
     if (branchRaw === 'All' || branchRaw === 'Men' || branchRaw === 'Women' || branchRaw === 'Kids') {
       target.assignedBranch = branchRaw;
     }
     if (typeof req.body?.pin === 'string' && req.body.pin.trim().length >= 4) {
-      const { salt, hash } = hashSecret(req.body.pin.trim());
+      const { salt, hash } = await hashSecret(req.body.pin.trim());
       target.salt = salt;
       target.passwordHash = hash;
     }
-    savePersistedStore();
+    db.upsertAccount(target);
     res.json({ staff: toPublicUser(target) });
   });
 
@@ -691,9 +974,34 @@ async function startServer() {
       res.status(400).json({ error: 'You cannot delete the active Owner account.' });
       return;
     }
-    storeData.accounts = storeData.accounts.filter((a) => a.id !== req.params.id);
-    savePersistedStore();
+    db.deleteAccount(req.params.id);
     res.json({ ok: true });
+  });
+
+  app.get('/api/admin/system-capacity', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'owner' && acc.role !== 'merchant')) {
+      res.status(403).json({ error: 'Merchant or Owner access required.' });
+      return;
+    }
+    const stats = db.getStorageStats();
+    const productsCount = getCatalogForServer().length;
+    res.json({
+      ...stats,
+      sqliteBytes: stats.dbSizeBytes,
+      accountsCount: stats.counts.accounts,
+      ordersCount: stats.counts.orders,
+      productsCount,
+      notificationsCount: stats.counts.notifications,
+      supportCount: stats.counts.supportMessages,
+      waitlistCount: stats.counts.waitlist,
+      freeResources: {
+        database: 'Node 22 Built-in SQLite WAL (Free, persistent local disk)',
+        aiProviders: getConfiguredAiSources(),
+        emailConfigured: hasFreeEmailProviderConfigured(),
+        pushNotifications: 'Expo Push API (Free unlimited push delivery)',
+      },
+    });
   });
 
   app.put('/api/admin/branches', (req, res) => {
@@ -707,11 +1015,36 @@ async function startServer() {
       res.status(400).json({ error: 'Invalid branches payload.' });
       return;
     }
-    const nextBranches: Record<string, Record<string, unknown>> = { ...storeData.branches };
+    const nextBranches: Record<string, Record<string, unknown>> = { ...db.getBranches() };
     for (const key of ['Women', 'Men', 'Kids'] as const) {
       const src = incoming[key];
       const base = nextBranches[key] || DEFAULT_SERVER_BRANCHES[key];
       if (!src || typeof src !== 'object') continue;
+      const baseBankAccounts =
+        base.bankAccounts && typeof base.bankAccounts === 'object'
+          ? (base.bankAccounts as Record<string, string>)
+          : { ...DEFAULT_BANK_ACCOUNTS };
+      const incomingBanks =
+        src.bankAccounts && typeof src.bankAccounts === 'object'
+          ? (src.bankAccounts as Record<string, unknown>)
+          : {};
+      const nextBankAccounts: Record<string, string> = {};
+      for (const bankKey of Object.keys(DEFAULT_BANK_ACCOUNTS)) {
+        const rawVal = incomingBanks[bankKey];
+        if (rawVal !== undefined) {
+          nextBankAccounts[bankKey] = String(rawVal ?? '').trim().slice(0, 60);
+        } else if (bankKey === 'cbe' && src.cbeAccount !== undefined) {
+          nextBankAccounts[bankKey] = String(src.cbeAccount ?? '').trim().slice(0, 60);
+        } else {
+          nextBankAccounts[bankKey] = String(baseBankAccounts[bankKey] ?? '').trim().slice(0, 60);
+        }
+      }
+      const nextCbe =
+        src.cbeAccount !== undefined && incomingBanks.cbe === undefined
+          ? String(src.cbeAccount ?? '').trim().slice(0, 60)
+          : nextBankAccounts.cbe;
+      nextBankAccounts.cbe = nextCbe;
+
       nextBranches[key] = {
         ...base,
         title: String(src.title ?? base.title).trim().slice(0, 100),
@@ -722,26 +1055,31 @@ async function startServer() {
         landmarkAm: String(src.landmarkAm ?? base.landmarkAm).trim().slice(0, 180),
         salesPhone: String(src.salesPhone ?? base.salesPhone).trim().slice(0, 40),
         supportPhone: String(src.supportPhone ?? base.supportPhone).trim().slice(0, 40),
-        telegramChannel: sanitizeHttpUrl(src.telegramChannel, String(base.telegramChannel)),
-        telegramSupport: sanitizeHttpUrl(src.telegramSupport, String(base.telegramSupport)),
-        tiktokUrl: sanitizeHttpUrl(src.tiktokUrl, String(base.tiktokUrl)),
+        telegramChannel: sanitizeOptionalHttpUrl(src.telegramChannel, String(base.telegramChannel)),
+        telegramSupport: sanitizeOptionalHttpUrl(src.telegramSupport, String(base.telegramSupport)),
+        tiktokUrl: sanitizeOptionalHttpUrl(src.tiktokUrl, String(base.tiktokUrl ?? '')),
         mapsUrl: sanitizeHttpUrl(src.mapsUrl, String(base.mapsUrl)),
         hours: String(src.hours ?? base.hours).trim().slice(0, 100),
         hoursAm: String(src.hoursAm ?? base.hoursAm).trim().slice(0, 100),
         telebirrAccount: String(src.telebirrAccount ?? base.telebirrAccount).trim().slice(0, 60),
-        cbeAccount: String(src.cbeAccount ?? base.cbeAccount).trim().slice(0, 60),
+        cbeAccount: nextCbe,
+        bankAccounts: nextBankAccounts,
         coords:
           src.coords && Number.isFinite(Number(src.coords.lat)) && Number.isFinite(Number(src.coords.lng))
             ? { lat: Number(src.coords.lat), lng: Number(src.coords.lng) }
             : base.coords,
       };
     }
-    storeData.branches = nextBranches;
-    savePersistedStore();
-    res.json({ branches: storeData.branches });
+    db.saveBranches(nextBranches);
+    res.json({ branches: nextBranches });
   });
 
   app.post('/api/support', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`support:${ip}`, 12, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many support requests. Please wait a few minutes.' });
+      return;
+    }
     const customerName = String(req.body?.customerName ?? '').trim().slice(0, 80);
     const contact = String(req.body?.contact ?? '').trim().slice(0, 80);
     const message = String(req.body?.message ?? '').trim().slice(0, 800);
@@ -753,7 +1091,7 @@ async function startServer() {
       return;
     }
     const created: StoredSupport = {
-      id: `sup-${Date.now()}`,
+      id: `sup-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`,
       orderId,
       customerName,
       contact,
@@ -763,37 +1101,44 @@ async function startServer() {
       status: 'open',
       createdAt: new Date().toISOString(),
     };
-    storeData.supportMessages.unshift(created);
-    storeData.supportMessages = storeData.supportMessages.slice(0, 200);
-    savePersistedStore();
+    db.upsertSupport(created);
     res.status(201).json({ supportMessage: created });
   });
 
   app.get('/api/support', (req, res) => {
     const acc = getAuthAccount(req);
-    if (acc && (acc.role === 'merchant' || acc.role === 'owner')) {
-      res.json({ messages: storeData.supportMessages });
+    if (!acc) {
+      res.status(401).json({ error: 'Authentication required to view support messages.' });
       return;
     }
-    const contactFilter = String(req.query.contact ?? '').trim().toLowerCase();
-    if (contactFilter) {
-      res.json({
-        messages: storeData.supportMessages.filter(
-          (m) => m.contact.toLowerCase() === contactFilter || (acc && m.contact.toLowerCase() === acc.identifier),
-        ),
-      });
+    const allMessages = db.getSupportMessages();
+    if (acc.role === 'merchant' || acc.role === 'owner') {
+      res.json({ messages: allMessages });
       return;
     }
-    res.json({ messages: [] });
+    const accIdentifiers = new Set(
+      [acc.identifier, acc.email, acc.phone]
+        .filter(Boolean)
+        .map((s) => String(s).trim().toLowerCase()),
+    );
+    const accPhone = normalizePhoneDigits(acc.phone || acc.identifier);
+    res.json({
+      messages: allMessages.filter((m) => {
+        const contactLower = m.contact.trim().toLowerCase();
+        if (accIdentifiers.has(contactLower)) return true;
+        if (accPhone.length >= 9 && normalizePhoneDigits(m.contact) === accPhone) return true;
+        return false;
+      }),
+    });
   });
 
-  app.patch('/api/support/:id', (req, res) => {
+  app.patch('/api/support/:id', async (req, res) => {
     const acc = getAuthAccount(req);
     if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
       res.status(403).json({ error: 'Merchant or Owner access required.' });
       return;
     }
-    const msg = storeData.supportMessages.find((m) => m.id === req.params.id);
+    const msg = db.getSupportMessageById(req.params.id);
     if (!msg) {
       res.status(404).json({ error: 'Support message not found.' });
       return;
@@ -804,16 +1149,48 @@ async function startServer() {
     if (req.body?.status === 'open' || req.body?.status === 'resolved') {
       msg.status = req.body.status;
     }
-    savePersistedStore();
+    db.upsertSupport(msg);
+
+    if (msg.reply) {
+      db.createNotification({
+        contact: msg.contact,
+        title: `Support Reply: ${msg.topic}`,
+        titleAm: `የድጋፍ መልስ፦ ${msg.topic}`,
+        body: msg.reply,
+        bodyAm: msg.reply,
+        kind: 'support',
+        orderId: msg.orderId,
+      });
+      const targetAcc = db.findAccountByIdentifierOrEmail(msg.contact);
+      if (targetAcc?.expoPushToken) {
+        void sendFreeExpoPushNotification({
+          expoPushToken: targetAcc.expoPushToken,
+          title: `Belika Support: ${msg.topic}`,
+          body: msg.reply,
+          data: { kind: 'support', orderId: msg.orderId },
+        });
+      }
+    }
+
     res.json({ supportMessage: msg });
   });
 
-  // Restock Waitlist Persistence Endpoints
-  app.get('/api/waitlist', (_req, res) => {
-    res.json({ waitlist: storeData.waitlist });
+  // Restock Waitlist Persistence Endpoints (PII & management routes restricted to staff)
+  app.get('/api/waitlist', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
+      res.status(403).json({ error: 'Merchant or Owner access required to view waitlist.' });
+      return;
+    }
+    res.json({ waitlist: db.getWaitlist() });
   });
 
   app.post('/api/waitlist', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`waitlist-sub:${ip}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many restock alert requests. Please wait a few minutes.' });
+      return;
+    }
     const productId = String(req.body?.productId ?? '').trim().slice(0, 80);
     const productName = String(req.body?.productName ?? '').trim().slice(0, 140);
     const variantId = String(req.body?.variantId ?? '').trim().slice(0, 80) || undefined;
@@ -821,14 +1198,14 @@ async function startServer() {
     const color = String(req.body?.color ?? 'Default').trim().slice(0, 60);
     const email = String(req.body?.email ?? '').trim().slice(0, 120) || undefined;
     const phone = String(req.body?.phone ?? '').trim().slice(0, 40) || undefined;
-    const id = String(req.body?.id ?? '').trim().slice(0, 80) || `wl-${Date.now()}-${Math.random().toString(36).slice(2, 6)}`;
+    const id = `wl-${Date.now()}-${crypto.randomBytes(3).toString('hex')}`;
 
     if (!productId || !productName || (!email && !phone)) {
       res.status(400).json({ error: 'Product and contact email or phone are required.' });
       return;
     }
 
-    const existing = storeData.waitlist.find(
+    const existing = db.getWaitlist().find(
       (item) =>
         item.productId === productId &&
         item.size.toLowerCase() === size.toLowerCase() &&
@@ -850,17 +1227,20 @@ async function startServer() {
       color,
       email,
       phone,
-      createdAt: String(req.body?.createdAt ?? new Date().toISOString()),
+      createdAt: new Date().toISOString(),
       dismissedAlert: false,
       status: 'pending',
     };
-    storeData.waitlist.unshift(created);
-    storeData.waitlist = storeData.waitlist.slice(0, 500);
-    savePersistedStore();
+    db.upsertWaitlist(created);
     res.status(201).json({ entry: created });
   });
 
   app.post('/api/waitlist/notify-batch', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
+      res.status(403).json({ error: 'Merchant or Owner access required.' });
+      return;
+    }
     const ids = Array.isArray(req.body?.ids)
       ? req.body.ids.filter((id: unknown): id is string => typeof id === 'string')
       : [];
@@ -871,19 +1251,39 @@ async function startServer() {
     const idSet = new Set(ids);
     const nowIso = new Date().toISOString();
     let updated = 0;
-    storeData.waitlist = storeData.waitlist.map((item) => {
+    for (const item of db.getWaitlist()) {
       if (idSet.has(item.id) && item.status !== 'notified') {
         updated += 1;
-        return { ...item, status: 'notified', notifiedAt: nowIso, dismissedAlert: false };
+        const nextItem: StoredWaitlist = {
+          ...item,
+          status: 'notified',
+          notifiedAt: nowIso,
+          dismissedAlert: false,
+        };
+        db.upsertWaitlist(nextItem);
+        const contact = item.email || item.phone;
+        if (contact) {
+          db.createNotification({
+            contact,
+            title: `Back in Stock: ${item.productName}`,
+            titleAm: `እቃ ተመልሷል፦ ${item.productName}`,
+            body: `${item.productName} (${item.size} · ${item.color}) is available to order again.`,
+            bodyAm: `${item.productName} (${item.size} · ${item.color}) አሁን መግዛት ይችላሉ።`,
+            kind: 'waitlist',
+          });
+        }
       }
-      return item;
-    });
-    savePersistedStore();
+    }
     res.json({ updated });
   });
 
   app.patch('/api/waitlist/:id', (req, res) => {
-    const target = storeData.waitlist.find((item) => item.id === req.params.id);
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
+      res.status(403).json({ error: 'Merchant or Owner access required.' });
+      return;
+    }
+    const target = db.getWaitlistById(req.params.id);
     if (!target) {
       res.status(404).json({ error: 'Waitlist entry not found.' });
       return;
@@ -895,19 +1295,23 @@ async function startServer() {
     if (typeof req.body?.dismissedAlert === 'boolean') {
       target.dismissedAlert = req.body.dismissedAlert;
     }
-    savePersistedStore();
+    db.upsertWaitlist(target);
     res.json({ entry: target });
   });
 
   app.delete('/api/waitlist/:id', (req, res) => {
-    storeData.waitlist = storeData.waitlist.filter((item) => item.id !== req.params.id);
-    savePersistedStore();
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
+      res.status(403).json({ error: 'Merchant or Owner access required.' });
+      return;
+    }
+    db.deleteWaitlist(req.params.id);
     res.json({ ok: true });
   });
 
-  // Catalog & Stock Persistence Endpoints
+  // Catalog, Promos & Stock Persistence Endpoints
   app.get('/api/products', (_req, res) => {
-    res.json({ products: storeData.products });
+    res.json({ products: db.getProducts() });
   });
 
   app.put('/api/admin/products', (req, res) => {
@@ -921,11 +1325,45 @@ async function startServer() {
       res.status(400).json({ error: 'Products array is required.' });
       return;
     }
-    storeData.products = incoming
+    const nextProducts = incoming
       .filter((item): item is Record<string, unknown> => Boolean(item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'))
       .slice(0, 600);
-    savePersistedStore();
-    res.json({ ok: true, count: storeData.products.length });
+    db.saveProducts(nextProducts);
+    res.json({ ok: true, count: nextProducts.length });
+  });
+
+  app.get('/api/promos', (_req, res) => {
+    res.json({ promos: db.getPromos() });
+  });
+
+  app.put('/api/admin/promos', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
+      res.status(403).json({ error: 'Merchant or Owner access required.' });
+      return;
+    }
+    const incoming = req.body?.promos;
+    if (!Array.isArray(incoming)) {
+      res.status(400).json({ error: 'Promos array is required.' });
+      return;
+    }
+    const sanitized: StoredPromo[] = incoming
+      .filter((p): p is Partial<StoredPromo> => Boolean(p && typeof p === 'object' && p.code))
+      .slice(0, 100)
+      .map((p) => ({
+        code: String(p.code).trim().toUpperCase().slice(0, 32),
+        type: p.type === 'fixed' ? 'fixed' : 'percent',
+        value: Math.max(0, Number(p.value) || 0),
+        minSubtotal:
+          typeof p.minSubtotal === 'number' && Number.isFinite(p.minSubtotal)
+            ? Math.max(0, p.minSubtotal)
+            : undefined,
+        label: String(p.label ?? '').trim().slice(0, 140),
+        labelAm: String(p.labelAm ?? p.label ?? '').trim().slice(0, 140),
+        active: Boolean(p.active ?? true),
+      }));
+    db.savePromos(sanitized);
+    res.json({ promos: sanitized });
   });
 
   // Order Persistence & Guest Tracking Endpoints
@@ -935,13 +1373,18 @@ async function startServer() {
       res.status(401).json({ error: 'Authentication required to view orders.' });
       return;
     }
+    const allOrders = db.getOrders(500);
     if (acc.role === 'merchant' || acc.role === 'owner') {
-      res.json({ orders: storeData.orders });
+      res.json({
+        orders: acc.assignedBranch === 'All' || acc.role === 'owner'
+          ? allOrders
+          : allOrders.filter((ord) => merchantCanAccessOrder(acc, ord)),
+      });
       return;
     }
     const accPhone = normalizePhoneDigits(acc.phone || acc.identifier);
     res.json({
-      orders: storeData.orders.filter(
+      orders: allOrders.filter(
         (order) =>
           order.userId === acc.id ||
           (accPhone.length >= 9 && normalizePhoneDigits(order.customerPhone) === accPhone),
@@ -949,7 +1392,7 @@ async function startServer() {
     });
   });
 
-  app.post('/api/orders', (req, res) => {
+  app.post('/api/orders', async (req, res) => {
     const acc = getAuthAccount(req);
     if (!acc) {
       res.status(401).json({ error: 'Please sign in to place an order.' });
@@ -958,64 +1401,186 @@ async function startServer() {
     const body = req.body as Partial<StoredOrder> | undefined;
     const customerName = String(body?.customerName ?? '').trim().slice(0, 120);
     const customerPhone = String(body?.customerPhone ?? '').trim().slice(0, 40);
-    const items = Array.isArray(body?.items) ? body.items : [];
-    const subtotal = Number(body?.subtotal);
-    const total = Number(body?.total);
+    const rawItems = Array.isArray(body?.items) ? body.items : [];
 
-    if (!customerName || !customerPhone || items.length === 0 || !Number.isFinite(subtotal) || !Number.isFinite(total)) {
-      res.status(400).json({ error: 'Customer contact, items, and order totals are required.' });
+    if (!customerName || !customerPhone || rawItems.length === 0) {
+      res.status(400).json({ error: 'Customer contact and at least one item are required.' });
       return;
     }
 
-    const sanitizedItems: StoredOrderItem[] = items
-      .filter((line): line is StoredOrderItem => Boolean(line && typeof line === 'object' && line.productId))
-      .slice(0, 50)
-      .map((line) => ({
-        id: String(line.id ?? `line-${Date.now()}`).slice(0, 80),
-        productId: String(line.productId).slice(0, 80),
-        productName: String(line.productName ?? 'Item').slice(0, 160),
-        variantId: String(line.variantId ?? '').slice(0, 80),
-        size: String(line.size ?? 'Standard').slice(0, 40),
-        color: String(line.color ?? 'Default').slice(0, 60),
-        quantity: Math.max(1, Math.min(99, Math.floor(Number(line.quantity) || 1))),
-        unitPrice: Math.max(0, Number(line.unitPrice) || 0),
+    const idempotencyKeyRaw = String(req.headers['idempotency-key'] ?? body?.idempotencyKey ?? '').trim().slice(0, 80);
+    if (idempotencyKeyRaw) {
+      const existingByKey = db.getOrderByIdempotencyKey(acc.id, idempotencyKeyRaw);
+      if (existingByKey) {
+        res.json({ order: existingByKey, deduplicated: true });
+        return;
+      }
+    }
+
+    const catalog = getCatalogForServer();
+    const sanitizedItems: StoredOrderItem[] = [];
+    for (const line of rawItems.slice(0, 50)) {
+      if (!line || typeof line !== 'object' || !line.productId) continue;
+      const productId = String(line.productId).slice(0, 80);
+      const prod = catalog.find((p) => p.id === productId);
+      if (!prod || prod.status === 'draft') {
+        res.status(400).json({ error: `Product "${productId}" is unavailable or not found.` });
+        return;
+      }
+      const qty = Math.max(1, Math.min(99, Math.floor(Number(line.quantity) || 1)));
+      const variants = Array.isArray(prod.variants)
+        ? (prod.variants as Array<{ id?: string; size?: string; color?: string; stock?: number }>)
+        : [];
+      const variantId = String(line.variantId ?? '').slice(0, 80);
+      const matchedVariant = variants.find((v) => v.id === variantId);
+      if (variants.length > 0 && (!matchedVariant || Number(matchedVariant.stock ?? 0) < qty)) {
+        res.status(409).json({
+          error: `Insufficient stock for ${String(prod.name ?? productId)} (${String(line.size ?? matchedVariant?.size ?? 'Standard')}).`,
+        });
+        return;
+      }
+      const authoritativePrice = Math.max(0, Number(prod.price) || 0);
+      sanitizedItems.push({
+        id: String(line.id ?? `line-${Date.now()}-${crypto.randomBytes(2).toString('hex')}`).slice(0, 80),
+        productId,
+        productName: String(prod.name ?? line.productName ?? 'Item').slice(0, 160),
+        variantId: matchedVariant?.id ?? variantId,
+        size: String(matchedVariant?.size ?? line.size ?? 'Standard').slice(0, 40),
+        color: String(matchedVariant?.color ?? line.color ?? 'Default').slice(0, 60),
+        quantity: qty,
+        unitPrice: authoritativePrice,
         customNote: line.customNote ? String(line.customNote).slice(0, 240) : undefined,
-      }));
+      });
+    }
 
     if (sanitizedItems.length === 0) {
       res.status(400).json({ error: 'Order must contain at least one valid item.' });
       return;
     }
 
-    const orderId = String(body?.id ?? '').trim().slice(0, 32) || `BL-${Date.now().toString().slice(-6)}`;
-    const existing = storeData.orders.find((o) => o.id === orderId);
-    if (existing) {
-      res.json({ order: existing, deduplicated: true });
+    const subtotal = sanitizedItems.reduce((sum, line) => sum + line.unitPrice * line.quantity, 0);
+    const requestedPromo = body?.promoCode ? String(body.promoCode).trim().toUpperCase().slice(0, 40) : undefined;
+    let appliedPromoCode: string | undefined;
+    let discountAmount = 0;
+    if (requestedPromo) {
+      const promo = db.getPromos().find((p) => p.active && p.code.toUpperCase() === requestedPromo);
+      if (!promo) {
+        res.status(400).json({ error: `Promo code "${requestedPromo}" is invalid or inactive.` });
+        return;
+      }
+      if (promo.minSubtotal && subtotal < promo.minSubtotal) {
+        res.status(400).json({
+          error: `Promo code "${promo.code}" requires a minimum subtotal of ETB ${promo.minSubtotal.toLocaleString('en-US')}.`,
+        });
+        return;
+      }
+      appliedPromoCode = promo.code;
+      discountAmount =
+        promo.type === 'percent'
+          ? Math.round((subtotal * promo.value) / 100)
+          : Math.min(subtotal, promo.value);
+    }
+
+    const fulfillment: 'pickup' | 'delivery' = body?.fulfillment === 'pickup' ? 'pickup' : 'delivery';
+    const deliveryCity = body?.deliveryCity ? String(body.deliveryCity).trim().slice(0, 80) : 'Addis Ababa';
+    const discountedSubtotal = Math.max(0, subtotal - discountAmount);
+    const estimatedDeliveryFee =
+      fulfillment === 'pickup'
+        ? 0
+        : deliveryCity !== 'Addis Ababa'
+          ? REGIONAL_DELIVERY_FEE_ETB
+          : discountedSubtotal >= FREE_DELIVERY_THRESHOLD_ETB
+            ? 0
+            : ADDIS_STANDARD_DELIVERY_FEE_ETB;
+
+    const total = Math.max(0, discountedSubtotal + estimatedDeliveryFee);
+    const paymentMethod =
+      typeof body?.paymentMethod === 'string' && VALID_PAYMENT_METHODS.has(body.paymentMethod)
+        ? body.paymentMethod
+        : 'cod';
+    const paymentReference =
+      paymentMethod !== 'cod' && body?.paymentReference
+        ? String(body.paymentReference).trim().slice(0, 80)
+        : undefined;
+
+    if (paymentMethod !== 'cod' && paymentReference && paymentReference.length < 6) {
+      res.status(400).json({ error: 'Transfer reference must be at least 6 characters.' });
       return;
+    }
+
+    const nowDate = new Date();
+    const dateTag = nowDate.toISOString().slice(2, 10).replace(/-/g, '');
+    const orderId = `BL-${dateTag}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    const customerEmail = body?.customerEmail
+      ? String(body.customerEmail).trim().slice(0, 120)
+      : acc.email;
+
+    const chapaKey = process.env.CHAPA_SECRET_KEY?.trim();
+    if (paymentMethod === 'chapa' && !chapaKey) {
+      res.status(400).json({ error: 'Chapa online checkout is not configured on this server yet.' });
+      return;
+    }
+
+    let paymentStatus: PaymentVerificationStatus =
+      paymentMethod === 'cod' ? 'cod' : 'pending_merchant_review';
+    let paymentVerifiedAt: string | undefined;
+    let paymentVerifiedBy: string | undefined;
+    let gatewayTxId: string | undefined;
+
+    if (paymentMethod === 'chapa' && chapaKey && paymentReference) {
+      try {
+        const resp = await fetch(
+          `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(paymentReference)}`,
+          {
+            headers: { Authorization: `Bearer ${chapaKey}` },
+          },
+        );
+        const payload = (await resp.json().catch(() => ({}))) as {
+          status?: string;
+          data?: { status?: string; amount?: number | string; tx_ref?: string };
+        };
+        const paidAmount = Number(payload?.data?.amount ?? 0);
+        if (resp.ok && payload?.status === 'success' && payload?.data?.status === 'success' && paidAmount >= total) {
+          paymentStatus = 'gateway_verified';
+          paymentVerifiedAt = nowDate.toISOString();
+          paymentVerifiedBy = 'Chapa Merchant API';
+          gatewayTxId = payload.data.tx_ref || paymentReference;
+        }
+      } catch {
+        // Keep pending_merchant_review if gateway verification could not complete synchronously
+      }
     }
 
     const created: StoredOrder = {
       id: orderId,
       userId: acc.id,
+      idempotencyKey: idempotencyKeyRaw || undefined,
       customerName,
       customerPhone,
-      customerEmail: body?.customerEmail ? String(body.customerEmail).trim().slice(0, 120) : acc.email,
-      fulfillment: body?.fulfillment === 'pickup' ? 'pickup' : 'delivery',
-      deliveryProvider: body?.deliveryProvider ? String(body.deliveryProvider).slice(0, 40) : undefined,
-      deliveryCity: body?.deliveryCity ? String(body.deliveryCity).slice(0, 80) : undefined,
+      customerEmail,
+      fulfillment,
+      deliveryProvider:
+        fulfillment === 'pickup'
+          ? 'pickup'
+          : body?.deliveryProvider
+            ? String(body.deliveryProvider).slice(0, 40)
+            : 'mela',
+      deliveryCity: fulfillment === 'delivery' ? deliveryCity : undefined,
       deliverySubcity: body?.deliverySubcity ? String(body.deliverySubcity).slice(0, 80) : undefined,
-      paymentMethod:
-        body?.paymentMethod === 'telebirr' || body?.paymentMethod === 'cbe' ? body.paymentMethod : 'cod',
-      paymentReference: body?.paymentReference ? String(body.paymentReference).trim().slice(0, 80) : undefined,
+      paymentMethod,
+      paymentReference,
       paymentProofImage:
-        typeof body?.paymentProofImage === 'string' && body.paymentProofImage.startsWith('data:image/')
-          ? body.paymentProofImage.slice(0, 2_500_000)
+        paymentMethod !== 'cod' &&
+        typeof body?.paymentProofImage === 'string' &&
+        body.paymentProofImage.startsWith('data:image/')
+          ? body.paymentProofImage.slice(0, 350_000)
           : undefined,
-      promoCode: body?.promoCode ? String(body.promoCode).slice(0, 40) : undefined,
-      discountAmount:
-        typeof body?.discountAmount === 'number' && Number.isFinite(body.discountAmount)
-          ? Math.max(0, body.discountAmount)
-          : undefined,
+      paymentStatus,
+      paymentVerifiedAt,
+      paymentVerifiedBy,
+      promoCode: appliedPromoCode,
+      discountAmount: discountAmount > 0 ? discountAmount : undefined,
       deliveryAddress: body?.deliveryAddress ? String(body.deliveryAddress).trim().slice(0, 220) : undefined,
       deliveryLandmark: body?.deliveryLandmark ? String(body.deliveryLandmark).trim().slice(0, 180) : undefined,
       deliveryCoords:
@@ -1029,21 +1594,298 @@ async function startServer() {
         typeof body?.deliveryDistanceKm === 'number' && Number.isFinite(body.deliveryDistanceKm)
           ? body.deliveryDistanceKm
           : undefined,
-      estimatedDeliveryFee:
-        typeof body?.estimatedDeliveryFee === 'number' && Number.isFinite(body.estimatedDeliveryFee)
-          ? Math.max(0, body.estimatedDeliveryFee)
-          : undefined,
+      estimatedDeliveryFee: estimatedDeliveryFee > 0 ? estimatedDeliveryFee : undefined,
       items: sanitizedItems,
-      subtotal: Math.max(0, subtotal),
-      total: Math.max(0, total),
+      subtotal,
+      total,
       status: 'requested',
-      createdAt: new Date().toISOString(),
+      createdAt: nowDate.toISOString(),
     };
 
-    storeData.orders.unshift(created);
-    storeData.orders = storeData.orders.slice(0, 500);
-    savePersistedStore();
+    const txOutcome = db.runInTransaction(() => {
+      if (paymentMethod !== 'cod' && paymentReference) {
+        const refCheck = db.reserveOrUpdatePaymentVerification({
+          paymentMethod,
+          referenceNormalized: paymentReference,
+          orderId: created.id,
+          userId: acc.id,
+          expectedAmount: created.total,
+          status: paymentStatus === 'gateway_verified' ? 'gateway_verified' : 'pending_merchant_review',
+          gatewayTxId,
+          verifiedBy: paymentVerifiedBy,
+        });
+        if (!refCheck.ok) {
+          return { ok: false as const, conflictOrderId: refCheck.conflictOrderId };
+        }
+      }
+      db.upsertOrder(created);
+      db.createNotification({
+        userId: acc.id,
+        contact: customerEmail || customerPhone,
+        title: `Order ${created.id} Received`,
+        titleAm: `ትዕዛዝ ${created.id} ደርሷል`,
+        body: `We received your ETB ${created.total.toLocaleString('en-US')} order and are reviewing confirmation.`,
+        bodyAm: `የETB ${created.total.toLocaleString('en-US')} ትዕዛዝዎ ደርሷል፤ በቅርቡ ይረጋገጣል።`,
+        kind: 'order',
+        orderId: created.id,
+      });
+      return { ok: true as const };
+    });
+
+    if (!txOutcome.ok) {
+      res.status(409).json({
+        error: `Duplicate payment reference: "${paymentReference}" was already submitted on order ${txOutcome.conflictOrderId}.`,
+      });
+      return;
+    }
+
+    if (customerEmail && hasFreeEmailProviderConfigured()) {
+      void sendFreeTransactionalEmail({
+        to: customerEmail,
+        subject: `Belika Store Order ${created.id} Received`,
+        html: `<div style="font-family:Arial,sans-serif;padding:20px;background:#F7F7F5;color:#111;"><h2>Order ${created.id} Received</h2><p>Thank you, ${created.customerName}. Total: <strong>ETB ${created.total.toLocaleString('en-US')}</strong>.</p><p>You can track live order progress anytime in the Belika app.</p></div>`,
+      });
+    }
+
     res.status(201).json({ order: created });
+  });
+
+  app.post('/api/payments/chapa/initialize', async (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc) {
+      res.status(401).json({ error: 'Please sign in before launching Chapa checkout.' });
+      return;
+    }
+    const chapaKey = process.env.CHAPA_SECRET_KEY?.trim();
+    if (!chapaKey) {
+      res.status(503).json({ error: 'Chapa online checkout is not configured on this server.' });
+      return;
+    }
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`chapa-init:${ip}:${acc.id}`, 15, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many Chapa checkout attempts. Please wait a few minutes.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const amount = Number(body.amount);
+    if (!Number.isFinite(amount) || amount < 1 || amount > 5_000_000) {
+      res.status(400).json({ error: 'Valid order total amount (ETB) is required.' });
+      return;
+    }
+
+    const fullName = String(body.customerName || acc.name || 'Belika Customer').trim().slice(0, 80);
+    const nameParts = fullName.split(/\s+/).filter(Boolean);
+    const firstName = nameParts[0] || 'Belika';
+    const lastName = nameParts.slice(1).join(' ') || 'Shopper';
+    const rawEmail = String(body.customerEmail || acc.email || '').trim().toLowerCase();
+    const email = /^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(rawEmail) ? rawEmail : 'orders@belikastore.com';
+    const phoneNumber = String(body.customerPhone || acc.phone || '').replace(/\s+/g, '').slice(0, 20);
+    const txRef = `BL-CHAPA-${Date.now()}-${crypto.randomBytes(3).toString('hex').toUpperCase()}`;
+
+    try {
+      const resp = await fetch('https://api.chapa.co/v1/transaction/initialize', {
+        method: 'POST',
+        headers: {
+          Authorization: `Bearer ${chapaKey}`,
+          'Content-Type': 'application/json',
+        },
+        body: JSON.stringify({
+          amount: String(Math.round(amount)),
+          currency: 'ETB',
+          email,
+          first_name: firstName,
+          last_name: lastName,
+          ...(phoneNumber ? { phone_number: phoneNumber } : {}),
+          tx_ref: txRef,
+          customization: {
+            title: 'Belika Store',
+            description: 'Belika Boutique Order',
+          },
+        }),
+      });
+
+      const payload = (await resp.json().catch(() => ({}))) as {
+        status?: string;
+        message?: string | Record<string, unknown>;
+        data?: { checkout_url?: string };
+      };
+
+      if (!resp.ok || payload?.status !== 'success' || !payload?.data?.checkout_url) {
+        const msg =
+          typeof payload?.message === 'string'
+            ? payload.message
+            : 'Chapa gateway declined initialization. Check your Chapa keys/currency settings.';
+        res.status(502).json({ error: msg });
+        return;
+      }
+
+      res.json({
+        checkoutUrl: payload.data.checkout_url,
+        txRef,
+      });
+    } catch {
+      res.status(502).json({ error: 'Could not reach Chapa initialization API right now.' });
+    }
+  });
+
+  app.post('/api/payments/verify', async (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc) {
+      res.status(401).json({ error: 'Please sign in before verifying a payment reference.' });
+      return;
+    }
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`pay-verify:${ip}:${acc.id}`, 20, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many payment verification checks. Please wait a few minutes.' });
+      return;
+    }
+
+    const body = req.body || {};
+    const paymentMethod = String(body.paymentMethod ?? 'telebirr').trim().toLowerCase();
+    const reference = String(body.paymentReference || '').trim();
+    const expectedAmount = Number(body.expectedAmount || 0);
+
+    if (!reference || reference.length < 6 || !/^[A-Za-z0-9\-_/.]+$/.test(reference)) {
+      res.status(400).json({
+        verified: false,
+        status: 'Invalid',
+        error: 'Enter a valid transfer reference number (6+ letters/digits, e.g. FT24...).',
+      });
+      return;
+    }
+    if (!Number.isFinite(expectedAmount) || expectedAmount <= 0) {
+      res.status(400).json({
+        verified: false,
+        status: 'Invalid',
+        error: 'Expected order total must be greater than ETB 0.',
+      });
+      return;
+    }
+
+    const existingRef = db.findPaymentVerification(paymentMethod, reference);
+    if (existingRef && existingRef.status !== 'cancelled' && existingRef.status !== 'rejected') {
+      res.status(409).json({
+        verified: false,
+        status: 'Duplicate',
+        error: `This ${paymentMethod.toUpperCase()} reference (${reference}) was already submitted on order ${existingRef.orderId}.`,
+      });
+      return;
+    }
+
+    const chapaKey = process.env.CHAPA_SECRET_KEY?.trim();
+    if (chapaKey && paymentMethod === 'chapa') {
+      try {
+        const resp = await fetch(
+          `https://api.chapa.co/v1/transaction/verify/${encodeURIComponent(reference)}`,
+          {
+            headers: { Authorization: `Bearer ${chapaKey}` },
+          },
+        );
+        const payload = (await resp.json().catch(() => ({}))) as {
+          status?: string;
+          message?: string;
+          data?: { status?: string; amount?: number | string; tx_ref?: string };
+        };
+        const paidAmount = Number(payload?.data?.amount ?? 0);
+        if (resp.ok && payload?.status === 'success' && payload?.data?.status === 'success' && paidAmount >= expectedAmount) {
+          res.json({
+            verified: true,
+            queuedForMerchantReview: false,
+            status: 'Verified',
+            gatewayTransactionId: payload.data.tx_ref || reference,
+            extractedAmount: paidAmount,
+            verifiedAmount: paidAmount,
+            timestamp: new Date().toISOString(),
+            accountName: 'Belika Store Official Merchant',
+            message: 'Verified live via Chapa Merchant API.',
+          });
+          return;
+        }
+        res.status(400).json({
+          verified: false,
+          status: 'Mismatch',
+          error: payload?.message || 'Chapa gateway did not confirm this transaction reference and amount.',
+        });
+        return;
+      } catch {
+        res.status(502).json({
+          verified: false,
+          status: 'GatewayError',
+          error: 'Could not reach Chapa verification API right now.',
+        });
+        return;
+      }
+    }
+
+    // Honest manual transfer workflow for Telebirr / Ethiopian banks without open verification APIs
+    res.json({
+      verified: false,
+      queuedForMerchantReview: true,
+      referenceChecked: true,
+      status: 'PendingReview',
+      verifiedAmount: expectedAmount,
+      timestamp: new Date().toISOString(),
+      accountName: 'Belika Store Official Merchant',
+      message:
+        'Reference format is valid and unused. Submit your order — Belika staff will confirm receipt in the store account before packing.',
+    });
+  });
+
+  app.post('/api/orders/:id/payment-decision', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
+      res.status(403).json({ error: 'Merchant or Owner access required.' });
+      return;
+    }
+    const order = db.getOrderById(req.params.id);
+    if (!order) {
+      res.status(404).json({ error: 'Order not found.' });
+      return;
+    }
+    if (!merchantCanAccessOrder(acc, order)) {
+      res.status(403).json({ error: `Order belongs to another branch (your branch: ${acc.assignedBranch}).` });
+      return;
+    }
+    const decision = req.body?.decision;
+    if (decision !== 'verified' && decision !== 'rejected') {
+      res.status(400).json({ error: 'Decision must be "verified" or "rejected".' });
+      return;
+    }
+    const nextPaymentStatus: PaymentVerificationStatus =
+      decision === 'verified' ? 'merchant_verified' : 'rejected';
+
+    db.runInTransaction(() => {
+      order.paymentStatus = nextPaymentStatus;
+      order.paymentVerifiedAt = new Date().toISOString();
+      order.paymentVerifiedBy = acc.name;
+      db.upsertOrder(order);
+      db.updatePaymentVerificationByOrder(order.id, nextPaymentStatus, acc.name);
+      db.createNotification({
+        userId: order.userId,
+        contact: order.customerEmail || order.customerPhone,
+        title:
+          decision === 'verified'
+            ? `Payment Confirmed: ${order.id}`
+            : `Payment Issue: ${order.id}`,
+        titleAm:
+          decision === 'verified'
+            ? `ክፍያ ተረጋግጧል፦ ${order.id}`
+            : `የክፍያ ማረጋገጫ ችግር፦ ${order.id}`,
+        body:
+          decision === 'verified'
+            ? `Belika staff confirmed your ETB ${order.total.toLocaleString('en-US')} transfer for Order ${order.id}.`
+            : `We could not match your payment reference for Order ${order.id}. Please contact Belika Support.`,
+        bodyAm:
+          decision === 'verified'
+            ? `ለትዕዛዝ ${order.id} የከፈሉት ETB ${order.total.toLocaleString('en-US')} በሱቃችን ተረጋግጧል።`
+            : `ለትዕዛዝ ${order.id} የላኩት የክፍያ ማረጋገጫ አልተዛመደም። እባክዎ ድጋፍን ያግኙ።`,
+        kind: 'order',
+        orderId: order.id,
+      });
+    });
+
+    res.json({ order });
   });
 
   app.patch('/api/orders/:id/status', (req, res) => {
@@ -1058,67 +1900,276 @@ async function startServer() {
       res.status(400).json({ error: 'Valid order status is required.' });
       return;
     }
-    const order = storeData.orders.find((o) => o.id === req.params.id);
-    if (!order) {
-      res.status(404).json({ error: 'Order not found.' });
+
+    const ALLOWED_TRANSITIONS: Record<StoredOrder['status'], StoredOrder['status'][]> = {
+      requested: ['confirmed', 'cancelled'],
+      confirmed: ['out-for-delivery', 'completed', 'cancelled'],
+      'out-for-delivery': ['completed', 'cancelled'],
+      completed: [],
+      cancelled: [],
+    };
+
+    const txResult = db.runInTransaction(() => {
+      const order = db.getOrderById(req.params.id);
+      if (!order) {
+        return { ok: false as const, errorStatus: 404, error: 'Order not found.' };
+      }
+      if (!merchantCanAccessOrder(acc, order)) {
+        return {
+          ok: false as const,
+          errorStatus: 403,
+          error: `Branch access denied. Assigned branch: ${acc.assignedBranch}.`,
+        };
+      }
+      if (order.status === nextStatus) {
+        return { ok: true as const, order, currentProducts: db.getProducts(), unchanged: true };
+      }
+      if (!ALLOWED_TRANSITIONS[order.status].includes(nextStatus as StoredOrder['status'])) {
+        return {
+          ok: false as const,
+          errorStatus: 409,
+          error: `Cannot transition order from "${order.status}" to "${nextStatus}".`,
+        };
+      }
+
+      let currentProducts = db.getProducts();
+      const catalogForStock = currentProducts ?? (DEFAULT_SERVER_CATALOG as unknown as Array<Record<string, unknown>>);
+
+      if ((nextStatus === 'confirmed' && order.status === 'requested') || (nextStatus === 'cancelled' && (order.status === 'confirmed' || order.status === 'out-for-delivery'))) {
+        const deltaSign = nextStatus === 'confirmed' ? -1 : 1;
+        if (deltaSign === -1) {
+          const enoughStock = order.items.every((line) => {
+            const prod = catalogForStock.find((p) => p.id === line.productId);
+            const variants = Array.isArray((prod as { variants?: unknown[] } | undefined)?.variants)
+              ? ((prod as { variants: Array<{ id?: string; stock?: number }> }).variants)
+              : [];
+            const variant = variants.find((v) => v.id === line.variantId);
+            return Boolean(variant && Number(variant.stock ?? 0) >= line.quantity);
+          });
+          if (!enoughStock) {
+            return { ok: false as const, errorStatus: 409, error: 'Insufficient stock to confirm order.' };
+          }
+        }
+        const updatedProducts = catalogForStock.map((prod) => {
+          const variants = Array.isArray((prod as { variants?: unknown[] }).variants)
+            ? ((prod as { variants: Array<{ id?: string; stock?: number }> }).variants)
+            : null;
+          if (!variants) return prod;
+          return {
+            ...prod,
+            variants: variants.map((variant) => {
+              const line = order.items.find(
+                (item) => item.productId === prod.id && item.variantId === variant.id,
+              );
+              if (!line) return variant;
+              return {
+                ...variant,
+                stock: Math.max(0, Number(variant.stock ?? 0) + deltaSign * line.quantity),
+              };
+            }),
+          };
+        });
+        db.saveProducts(updatedProducts);
+        currentProducts = updatedProducts;
+      }
+
+      order.status = nextStatus as StoredOrder['status'];
+      if (typeof req.body?.deliveryRiderName === 'string') {
+        order.deliveryRiderName = req.body.deliveryRiderName.trim();
+      }
+      if (typeof req.body?.deliveryRiderPhone === 'string') {
+        order.deliveryRiderPhone = req.body.deliveryRiderPhone.trim();
+      }
+      if (typeof req.body?.cancellationReason === 'string') {
+        order.cancellationReason = req.body.cancellationReason.trim();
+      }
+      if (nextStatus === 'cancelled') {
+        db.updatePaymentVerificationByOrder(order.id, 'cancelled');
+      }
+      order.statusUpdatedAt = new Date().toISOString();
+      db.upsertOrder(order);
+
+      return { ok: true as const, order, currentProducts, unchanged: false };
+    });
+
+    if (!txResult.ok) {
+      res.status(txResult.errorStatus).json({ error: txResult.error });
       return;
     }
 
-    if (storeData.products && ((nextStatus === 'confirmed' && order.status === 'requested') || (nextStatus === 'cancelled' && order.status === 'confirmed'))) {
-      const deltaSign = nextStatus === 'confirmed' ? -1 : 1;
-      if (deltaSign === -1) {
-        const enoughStock = order.items.every((line) => {
-          const prod = storeData.products?.find((p) => p.id === line.productId);
-          const variants = Array.isArray((prod as { variants?: unknown[] } | undefined)?.variants)
-            ? ((prod as { variants: Array<{ id?: string; stock?: number }> }).variants)
-            : [];
-          const variant = variants.find((v) => v.id === line.variantId);
-          return Boolean(variant && Number(variant.stock ?? 0) >= line.quantity);
-        });
-        if (!enoughStock) {
-          res.status(409).json({ error: 'Insufficient stock to confirm order.' });
-          return;
-        }
-      }
-      storeData.products = storeData.products.map((prod) => {
-        const variants = Array.isArray((prod as { variants?: unknown[] }).variants)
-          ? ((prod as { variants: Array<{ id?: string; stock?: number }> }).variants)
-          : null;
-        if (!variants) return prod;
-        return {
-          ...prod,
-          variants: variants.map((variant) => {
-            const line = order.items.find(
-              (item) => item.productId === prod.id && item.variantId === variant.id,
-            );
-            if (!line) return variant;
-            return {
-              ...variant,
-              stock: Math.max(0, Number(variant.stock ?? 0) + deltaSign * line.quantity),
-            };
-          }),
-        };
+    const { order, currentProducts, unchanged } = txResult;
+    if (unchanged) {
+      res.json({ order, products: currentProducts });
+      return;
+    }
+
+    const statusLabelEn =
+      nextStatus === 'confirmed'
+        ? 'Confirmed & Packed'
+        : nextStatus === 'out-for-delivery'
+          ? 'Out for Delivery'
+          : nextStatus === 'completed'
+            ? 'Completed & Delivered'
+            : nextStatus === 'cancelled'
+              ? 'Cancelled'
+              : 'Requested';
+    const statusLabelAm =
+      nextStatus === 'confirmed'
+        ? 'ተረጋግጧል'
+        : nextStatus === 'out-for-delivery'
+          ? 'በመንገድ ላይ ነው'
+          : nextStatus === 'completed'
+            ? 'ደርሷል'
+            : nextStatus === 'cancelled'
+              ? 'ተሰርዟል'
+              : 'ተጠይቋል';
+
+    const notifBodyEn =
+      nextStatus === 'confirmed'
+        ? `Payment & items confirmed for Order ${order.id}. Belika staff is packing your selection.`
+        : nextStatus === 'out-for-delivery'
+          ? `Order ${order.id} is out for delivery! Assigned driver: ${order.deliveryRiderName || 'Store Delivery'} (${order.deliveryRiderPhone || '0917229698'}).`
+          : nextStatus === 'completed'
+            ? `Order ${order.id} has been delivered successfully. Thank you for shopping with Belika!`
+            : nextStatus === 'cancelled'
+              ? `Order ${order.id} was cancelled. ${order.cancellationReason ? `Reason: ${order.cancellationReason}` : ''}`
+              : `Order ${order.id} is pending review.`;
+
+    const notifBodyAm =
+      nextStatus === 'confirmed'
+        ? `ለትዕዛዝ ${order.id} ክፍያ እና ዕቃዎች ተረጋግጠዋል። ሰራተኞች በማዘጋጀት ላይ ናቸው።`
+        : nextStatus === 'out-for-delivery'
+          ? `ትዕዛዝ ${order.id} በመንገድ ላይ ነው! አድራሽ፡ ${order.deliveryRiderName || 'የሱቅ አድራሽ'} (${order.deliveryRiderPhone || '0917229698'})።`
+          : nextStatus === 'completed'
+            ? `ትዕዛዝ ${order.id} በተሳካ ሁኔታ ደርሷል። በሊካን ስለመረጡ እናመሰግናለን!`
+            : nextStatus === 'cancelled'
+              ? `ትዕዛዝ ${order.id} ተሰርዟል።`
+              : `ትዕዛዝ ${order.id} በመጠባበቅ ላይ ነው።`;
+
+    db.createNotification({
+      userId: order.userId,
+      contact: order.customerEmail || order.customerPhone,
+      title: `Order ${order.id}: ${statusLabelEn}`,
+      titleAm: `ትዕዛዝ ${order.id}፦ ${statusLabelAm}`,
+      body: notifBodyEn,
+      bodyAm: notifBodyAm,
+      kind: 'order',
+      orderId: order.id,
+    });
+
+    const ownerAcc = order.userId ? db.findAccountById(order.userId) : null;
+    if (ownerAcc?.expoPushToken) {
+      void sendFreeExpoPushNotification({
+        expoPushToken: ownerAcc.expoPushToken,
+        title: `Order ${order.id} · ${statusLabelEn}`,
+        body: notifBodyEn,
+        data: { kind: 'order', orderId: order.id, status: nextStatus },
+      });
+    }
+    if (order.customerEmail && hasFreeEmailProviderConfigured() && (nextStatus === 'confirmed' || nextStatus === 'out-for-delivery')) {
+      void sendFreeTransactionalEmail({
+        to: order.customerEmail,
+        subject: `Belika Order ${order.id} is ${statusLabelEn}`,
+        html: `<div style="font-family:Arial,sans-serif;padding:20px;background:#F7F7F5;color:#111;"><h2>Order ${order.id}: ${statusLabelEn}</h2><p>Hi ${order.customerName},</p><p>${notifBodyEn}</p><p>Total: <strong>ETB ${order.total.toLocaleString('en-US')}</strong></p></div>`,
       });
     }
 
-    order.status = nextStatus as StoredOrder['status'];
-    order.statusUpdatedAt = new Date().toISOString();
-    savePersistedStore();
-    res.json({ order, products: storeData.products });
+    res.json({ order, products: currentProducts });
+  });
+
+  // Customer order cancellation (authenticated owner of order or staff)
+  app.post('/api/orders/:id/cancel', (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc) {
+      res.status(401).json({ error: 'Authentication required to cancel an order.' });
+      return;
+    }
+    const reason = String(req.body?.reason || 'Customer requested cancellation via portal').trim().slice(0, 240);
+
+    const txResult = db.runInTransaction(() => {
+      const order = db.getOrderById(req.params.id);
+      if (!order) {
+        return { ok: false as const, errorStatus: 404, error: 'Order not found.' };
+      }
+      const isStaff = acc.role === 'merchant' || acc.role === 'owner';
+      const accPhone = normalizePhoneDigits(acc.phone || acc.identifier);
+      const ownsOrder =
+        order.userId === acc.id ||
+        (accPhone.length >= 9 && normalizePhoneDigits(order.customerPhone) === accPhone);
+      if (!isStaff && !ownsOrder) {
+        return { ok: false as const, errorStatus: 403, error: 'You do not have permission to cancel this order.' };
+      }
+      if (order.status === 'completed' || order.status === 'out-for-delivery' || order.status === 'cancelled') {
+        return { ok: false as const, errorStatus: 400, error: `Cannot cancel an order that is already ${order.status}.` };
+      }
+
+      let currentProducts = db.getProducts();
+      if (order.status === 'confirmed') {
+        const catalogForStock = currentProducts ?? (DEFAULT_SERVER_CATALOG as unknown as Array<Record<string, unknown>>);
+        const restored = catalogForStock.map((prod) => {
+          const variants = Array.isArray((prod as { variants?: unknown[] }).variants)
+            ? ((prod as { variants: Array<{ id?: string; stock?: number }> }).variants)
+            : null;
+          if (!variants) return prod;
+          return {
+            ...prod,
+            variants: variants.map((variant) => {
+              const line = order.items.find(
+                (item) => item.productId === prod.id && item.variantId === variant.id,
+              );
+              if (!line) return variant;
+              return {
+                ...variant,
+                stock: Math.max(0, Number(variant.stock ?? 0) + line.quantity),
+              };
+            }),
+          };
+        });
+        db.saveProducts(restored);
+        currentProducts = restored;
+      }
+
+      order.status = 'cancelled';
+      order.cancellationReason = reason;
+      order.statusUpdatedAt = new Date().toISOString();
+      db.upsertOrder(order);
+      db.updatePaymentVerificationByOrder(order.id, 'cancelled');
+
+      db.createNotification({
+        userId: order.userId,
+        contact: order.customerEmail || order.customerPhone,
+        title: `Order ${order.id}: Cancelled`,
+        titleAm: `ትዕዛዝ ${order.id}፦ ተሰርዟል`,
+        body: `Order ${order.id} has been cancelled successfully.`,
+        bodyAm: `ትዕዛዝ ${order.id} በተሳካ ሁኔታ ተሰርዟል።`,
+        kind: 'order',
+        orderId: order.id,
+      });
+
+      return { ok: true as const, order, products: currentProducts };
+    });
+
+    if (!txResult.ok) {
+      res.status(txResult.errorStatus).json({ error: txResult.error });
+      return;
+    }
+
+    res.json({ ok: true, order: txResult.order, products: txResult.products });
   });
 
   app.get('/api/orders/track', (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`track:${ip}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many tracking lookups. Please wait a few minutes.' });
+      return;
+    }
     const orderId = String(req.query.orderId ?? '').trim().toUpperCase();
     const phoneDigits = normalizePhoneDigits(req.query.phone);
     if (!orderId || phoneDigits.length < 7) {
       res.status(400).json({ error: 'Order ID and customer phone number are required.' });
       return;
     }
-    const order = storeData.orders.find(
-      (o) =>
-        o.id.toUpperCase() === orderId &&
-        normalizePhoneDigits(o.customerPhone) === phoneDigits,
-    );
+    const order = db.getOrderForTracking(orderId, phoneDigits);
     if (!order) {
       res.status(404).json({ error: 'No matching order found for that Order ID and phone number.' });
       return;
@@ -1133,8 +2184,12 @@ async function startServer() {
         deliveryCity: order.deliveryCity,
         deliverySubcity: order.deliverySubcity,
         deliveryAddress: order.deliveryAddress,
+        deliveryRiderName: order.deliveryRiderName,
+        deliveryRiderPhone: order.deliveryRiderPhone,
+        cancellationReason: order.cancellationReason,
         paymentMethod: order.paymentMethod,
         paymentReference: order.paymentReference,
+        paymentStatus: order.paymentStatus,
         promoCode: order.promoCode,
         discountAmount: order.discountAmount,
         estimatedDeliveryFee: order.estimatedDeliveryFee,
@@ -1148,7 +2203,16 @@ async function startServer() {
     });
   });
 
-  app.get('/api/export-project.zip', async (_req, res) => {
+  app.get('/api/export-project.zip', async (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || acc.role !== 'owner') {
+      res.status(403).json({ error: 'Owner Admin authentication is required to export project source.' });
+      return;
+    }
+    if (IS_PRODUCTION && process.env.ALLOW_SOURCE_EXPORT !== 'true') {
+      res.status(403).json({ error: 'Project source export is disabled in production.' });
+      return;
+    }
     try {
       const zip = new JSZip();
       const rootDir = path.resolve(__dirname);
@@ -1169,6 +2233,9 @@ async function startServer() {
         'server.js',
         'bun.lock',
         '.belika_store_data.json',
+        '.belika_store.sqlite',
+        '.belika_store.sqlite-wal',
+        '.belika_store.sqlite-shm',
       ]);
 
       const addDirectoryToZip = (currentDir: string, relPrefix: string) => {
@@ -1216,7 +2283,12 @@ async function startServer() {
     }
   });
 
-  app.get('/api/export-expo.zip', async (_req, res) => {
+  app.get('/api/export-expo.zip', async (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || acc.role !== 'owner') {
+      res.status(403).json({ error: 'Owner Admin authentication is required to export Expo bundle.' });
+      return;
+    }
     try {
       const zip = new JSZip();
       const expoAppPath = path.resolve(__dirname, 'expo/App.tsx');
@@ -1228,6 +2300,14 @@ async function startServer() {
       }
 
       zip.file('App.tsx', fs.readFileSync(expoAppPath));
+      const expoPackagePath = path.resolve(__dirname, 'expo/package.json');
+      const expoAppJsonPath = path.resolve(__dirname, 'expo/app.json');
+      if (fs.existsSync(expoPackagePath)) {
+        zip.file('package.json', fs.readFileSync(expoPackagePath));
+      }
+      if (fs.existsSync(expoAppJsonPath)) {
+        zip.file('app.json', fs.readFileSync(expoAppJsonPath));
+      }
 
       if (fs.existsSync(expoAssetsDir)) {
         const assetFiles = fs.readdirSync(expoAssetsDir, { withFileTypes: true });
@@ -1340,6 +2420,16 @@ async function startServer() {
   });
 
   app.post('/api/ai/analyze-garment', async (req, res) => {
+    const acc = getAuthAccount(req);
+    if (!acc || (acc.role !== 'merchant' && acc.role !== 'owner')) {
+      res.status(403).json({ error: 'Merchant or Owner access required for catalog AI analysis.' });
+      return;
+    }
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`ai-garment:${ip}:${acc.id}`, 30, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many AI catalog analysis requests. Please wait a few minutes.' });
+      return;
+    }
     const rawImages: unknown[] = Array.isArray(req.body?.images) && req.body.images.length > 0
       ? req.body.images.slice(0, 8)
       : req.body?.imageBase64
@@ -1403,6 +2493,11 @@ ${note ? `Merchant note: ${note}` : ''}
   });
 
   app.post('/api/ai/visual-search', async (req, res) => {
+    const ip = getClientIp(req);
+    if (!checkRateLimit(`ai-search:${ip}`, 20, 15 * 60 * 1000)) {
+      res.status(429).json({ error: 'Too many visual search requests. Please wait a few minutes.' });
+      return;
+    }
     const parsedImage = parseImagePayload(req.body?.imageBase64, req.body?.mimeType);
     if (!parsedImage.ok) {
       res.status(400).json({ error: parsedImage.error });
@@ -1478,24 +2573,47 @@ ${JSON.stringify(catalog)}`;
     },
   );
 
-  if (IS_PRODUCTION) {
-    const distDir = path.resolve(__dirname, 'dist');
-    app.use(express.static(distDir));
-    app.get('*', (_req, res) => {
-      res.sendFile(path.join(distDir, 'index.html'));
-    });
-  } else {
-    const { createServer: createViteServer } = await import('vite');
-    const vite = await createViteServer({
-      server: { middlewareMode: true },
-      appType: 'spa',
-    });
-    app.use(vite.middlewares);
+  if (options.attachVite !== false) {
+    if (IS_PRODUCTION) {
+      const distDir = path.resolve(__dirname, 'dist');
+      app.use(express.static(distDir));
+      app.get('*', (_req, res) => {
+        res.sendFile(path.join(distDir, 'index.html'));
+      });
+    } else {
+      const { createServer: createViteServer } = await import('vite');
+      const vite = await createViteServer({
+        server: { middlewareMode: true },
+        appType: 'spa',
+      });
+      app.use(vite.middlewares);
+    }
   }
 
-  app.listen(PORT, '0.0.0.0', () => {
-    console.log(`Belika Shop server running on http://0.0.0.0:${PORT}`);
-  });
+  return { app, db };
 }
 
-void startServer();
+export async function startServer() {
+  const { app, db } = await createApp({ attachVite: true });
+  const server = app.listen(PORT, '0.0.0.0', () => {
+    console.log(`Belika Shop server running on http://0.0.0.0:${PORT}`);
+  });
+  const shutdown = () => {
+    server.close(() => {
+      db.close();
+      process.exit(0);
+    });
+  };
+  process.on('SIGTERM', shutdown);
+  process.on('SIGINT', shutdown);
+}
+
+const isEntryPoint =
+  typeof process !== 'undefined' &&
+  Array.isArray(process.argv) &&
+  Boolean(process.argv[1]) &&
+  path.resolve(process.argv[1]) === __filename;
+
+if (isEntryPoint) {
+  void startServer();
+}

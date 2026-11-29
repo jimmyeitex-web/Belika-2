@@ -853,7 +853,7 @@ export function ProductDetailModal({
                     <strong className="block text-[#111111]">
                       {language === 'en' ? '7-Day Size Exchange' : 'የ7 ቀን የልክ መቀየሪያ'}
                     </strong>
-                    {language === 'en' ? 'Bole boutique & courier' : 'በቦሌ ሱቅ ወይም በኩሪየር'}
+                    {language === 'en' ? 'Megenagna boutique & courier' : 'በመገናኛ ሱቅ ወይም በኩሪየር'}
                   </span>
                 </div>
               </div>

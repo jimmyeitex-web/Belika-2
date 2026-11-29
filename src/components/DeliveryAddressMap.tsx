@@ -29,7 +29,13 @@ interface DeliveryAddressMapProps {
   language: Language;
   address: string;
   focusCoords?: DeliveryCoordinates | null;
+  mode?: 'delivery' | 'branch';
   onLocationChange: (loc: SelectedDeliveryLocation) => void;
+  onActivateBranchLocation?: (loc: {
+    address: string;
+    coords: DeliveryCoordinates;
+    mapsUrl: string;
+  }) => void;
 }
 
 const ADDIS_ZONES: Array<{
@@ -59,10 +65,7 @@ function computeDistanceKm(a: DeliveryCoordinates, b: DeliveryCoordinates): numb
 }
 
 export function estimateAddisDeliveryFee(distanceKm: number): number {
-  if (distanceKm <= 3.5) return 120;
-  if (distanceKm <= 8) return 180;
-  if (distanceKm <= 14) return 260;
-  return 350;
+  return 300;
 }
 
 function isUsableGoogleMapsKey(raw: string | undefined | null): string {
@@ -79,38 +82,60 @@ function isUsableGoogleMapsKey(raw: string | undefined | null): string {
 
 function AddisZoneFallback({
   language,
+  mode = 'delivery',
   onLocationChange,
+  onActivateBranchLocation,
 }: {
   language: Language;
+  mode?: 'delivery' | 'branch';
   onLocationChange: (loc: SelectedDeliveryLocation) => void;
+  onActivateBranchLocation?: (loc: {
+    address: string;
+    coords: DeliveryCoordinates;
+    mapsUrl: string;
+  }) => void;
 }) {
   return (
     <div className="space-y-2 border border-[#E4C9A8] bg-[#FDF6EB] p-3 text-xs text-[#6B4214]">
       <p className="font-semibold">
         {language === 'en'
-          ? 'Interactive map unavailable — select an Addis Ababa delivery zone or enter your street address below:'
+          ? mode === 'branch'
+            ? 'Interactive map unavailable — select an Addis Ababa hub to apply coordinates or enter your Google Maps link below:'
+            : 'Interactive map unavailable — select an Addis Ababa delivery zone or enter your street address below:'
           : 'ካርታው አሁን አይገኝም — ከታች የአዲስ አበባ ሰፈር ይምረጡ ወይም አድራሻ ያስገቡ፡'}
       </p>
       <div className="flex flex-wrap gap-1.5">
         {ADDIS_ZONES.map((hub) => {
           const dist = computeDistanceKm(BELIKA_SHOP_COORDS, hub.coords);
           const fee = estimateAddisDeliveryFee(dist);
+          const hubAddress = `${language === 'en' ? hub.label : hub.labelAm}, Addis Ababa`;
           return (
             <button
               key={hub.label}
               type="button"
-              onClick={() =>
+              onClick={() => {
                 onLocationChange({
-                  address: `${language === 'en' ? hub.label : hub.labelAm}, Addis Ababa`,
+                  address: hubAddress,
                   coords: hub.coords,
                   zone: language === 'en' ? hub.label : hub.labelAm,
                   distanceKm: dist,
                   estimatedFeeEtb: fee,
-                })
-              }
+                });
+                if (mode === 'branch' && onActivateBranchLocation) {
+                  onActivateBranchLocation({
+                    address: hubAddress,
+                    coords: hub.coords,
+                    mapsUrl: `https://www.google.com/maps/search/?api=1&query=${hub.coords.lat.toFixed(6)},${hub.coords.lng.toFixed(6)}`,
+                  });
+                }
+              }}
               className="border border-[#DFD8CD] bg-white px-2.5 py-1 text-[11px] font-medium text-[#111111] hover:border-[#111111]"
             >
-              {language === 'en' ? hub.label : hub.labelAm} (~ETB {fee})
+              {mode === 'branch'
+                ? language === 'en'
+                  ? `Activate ${hub.label}`
+                  : hub.labelAm
+                : `${language === 'en' ? hub.label : hub.labelAm} (~ETB ${fee})`}
             </button>
           );
         })}
@@ -233,7 +258,9 @@ function InteractiveDeliveryMapInner({
   language,
   address,
   focusCoords,
+  mode = 'delivery',
   onLocationChange,
+  onActivateBranchLocation,
 }: DeliveryAddressMapProps) {
   const loadingStatus = useApiLoadingStatus();
   const map = useMap();
@@ -243,10 +270,16 @@ function InteractiveDeliveryMapInner({
   const [pinCoords, setPinCoords] = useState<DeliveryCoordinates>(
     focusCoords ?? BELIKA_SHOP_COORDS,
   );
-  const [zoneName, setZoneName] = useState('Bole / Olympia');
+  const [zoneName, setZoneName] = useState('Megenagna');
+  const [stagedAddress, setStagedAddress] = useState(address);
+  const [branchActivated, setBranchActivated] = useState(false);
   const [resolvingAddress, setResolvingAddress] = useState(false);
   const [mapNotice, setMapNotice] = useState<string | null>(null);
   const lastFocusedRef = useRef<string>('');
+
+  useEffect(() => {
+    setStagedAddress(address);
+  }, [address]);
 
   useEffect(() => {
     if (!focusCoords) return;
@@ -255,13 +288,15 @@ function InteractiveDeliveryMapInner({
     lastFocusedRef.current = key;
     setPinCoords(focusCoords);
     map?.panTo(focusCoords);
-    map?.setZoom(14);
-  }, [focusCoords, map]);
+    map?.setZoom(mode === 'branch' ? 15 : 14);
+  }, [focusCoords, map, mode]);
 
   const { suggestions, isLoading, resetSession } = useAutocompleteSuggestions(searchText);
 
   const emitLocation = useCallback(
     (nextAddress: string, coords: DeliveryCoordinates, zone: string) => {
+      setStagedAddress(nextAddress);
+      setBranchActivated(false);
       const distanceKm = computeDistanceKm(BELIKA_SHOP_COORDS, coords);
       const estimatedFeeEtb = estimateAddisDeliveryFee(distanceKm);
       onLocationChange({
@@ -398,11 +433,21 @@ function InteractiveDeliveryMapInner({
   const distanceKm = computeDistanceKm(BELIKA_SHOP_COORDS, pinCoords);
   const feeEtb = estimateAddisDeliveryFee(distanceKm);
 
+  const buildGoogleMapsUrl = (coords: DeliveryCoordinates) =>
+    `https://www.google.com/maps/search/?api=1&query=${coords.lat.toFixed(6)},${coords.lng.toFixed(6)}`;
+
   if (
     loadingStatus === APILoadingStatus.FAILED ||
     loadingStatus === APILoadingStatus.AUTH_FAILURE
   ) {
-    return <AddisZoneFallback language={language} onLocationChange={onLocationChange} />;
+    return (
+      <AddisZoneFallback
+        language={language}
+        mode={mode}
+        onLocationChange={onLocationChange}
+        onActivateBranchLocation={onActivateBranchLocation}
+      />
+    );
   }
 
   return (
@@ -415,9 +460,13 @@ function InteractiveDeliveryMapInner({
           value={searchText}
           onChange={(e) => setSearchText(e.target.value)}
           placeholder={
-            language === 'en'
-              ? 'Search Addis neighborhood, building, or street…'
-              : 'በአዲስ አበባ ሰፈር፣ ሕንፃ ወይም መንገድ ይፈልጉ…'
+            mode === 'branch'
+              ? language === 'en'
+                ? 'Search & pin exact shop address on Google Maps…'
+                : 'የሱቁን ትክክለኛ አድራሻ በGoogle Maps ይፈልጉ…'
+              : language === 'en'
+                ? 'Search Addis neighborhood, building, or street…'
+                : 'በአዲስ አበባ ሰፈር፣ ሕንፃ ወይም መንገድ ይፈልጉ…'
           }
           className="min-h-[40px] w-full border border-[#DCDCD7] bg-white pr-3 pl-9 text-xs text-[#111111] placeholder:text-[#787874] focus:border-[#111111] focus:outline-none"
         />
@@ -491,16 +540,16 @@ function InteractiveDeliveryMapInner({
           {/* Belika Boutique Marker */}
           <AdvancedMarker
             position={BELIKA_SHOP_COORDS}
-            title="Belika Boutique (Bole)"
+            title="Belika Boutique (Megenagna · Genet Center)"
           >
             <Pin background="#111111" borderColor="#FFFFFF" glyphColor="#FFFFFF" />
           </AdvancedMarker>
 
-          {/* Draggable Customer Delivery Marker */}
+          {/* Draggable Delivery / Branch Marker */}
           <AdvancedMarker
             position={pinCoords}
             draggable
-            title="Delivery Pin"
+            title={mode === 'branch' ? 'Shop Branch Pin' : 'Delivery Pin'}
             onDragEnd={(event) => {
               if (event.latLng) {
                 const next = { lat: event.latLng.lat(), lng: event.latLng.lng() };
@@ -526,23 +575,67 @@ function InteractiveDeliveryMapInner({
         </p>
       )}
 
-      {/* Distance & Fee Estimate Summary */}
-      <div className="flex flex-wrap items-center justify-between gap-2 border border-[#E6E6E2] bg-white px-3 py-2 text-[11px]">
-        <div className="flex items-center gap-1.5 text-[#5E5E5B]">
-          <Navigation className="h-3.5 w-3.5 text-[#C83228]" />
-          <span>
-            {zoneName} · <strong className="text-[#111111] tabular-nums">{distanceKm} km</strong>{' '}
-            {language === 'en' ? 'from Bole shop' : 'ከቦሌ ሱቅ'}
-          </span>
+      {mode === 'branch' ? (
+        <div className="flex flex-wrap items-center justify-between gap-2 border border-[#E6E6E2] bg-[#F7F7F5] px-3 py-2.5 text-xs">
+          <div className="min-w-0 flex-1 space-y-0.5">
+            <p className="truncate font-semibold text-[#111111]">
+              {stagedAddress || address || 'Megenagna · Genet Commercial Center, 2nd Floor'}
+            </p>
+            <p className="font-mono text-[11px] text-[#5E5E5B] tabular-nums">
+              {pinCoords.lat.toFixed(5)}, {pinCoords.lng.toFixed(5)} · {zoneName}
+            </p>
+          </div>
+          {onActivateBranchLocation && (
+            <button
+              type="button"
+              onClick={() => {
+                const resolved =
+                  (stagedAddress || address || '').trim() ||
+                  'Megenagna · Genet Commercial Center, 2nd Floor';
+                onActivateBranchLocation({
+                  address: resolved,
+                  coords: pinCoords,
+                  mapsUrl: buildGoogleMapsUrl(pinCoords),
+                });
+                setBranchActivated(true);
+              }}
+              className={`min-h-[34px] shrink-0 whitespace-nowrap px-3 py-1.5 text-[11px] font-bold uppercase tracking-[0.05em] text-white transition-colors ${
+                branchActivated
+                  ? 'bg-[#16A34A] hover:bg-[#15803D]'
+                  : 'bg-[#C83228] hover:bg-[#AA271E]'
+              }`}
+            >
+              {branchActivated
+                ? language === 'en'
+                  ? 'Activated on Branch Draft'
+                  : 'አድራሻው ተተግብሯል'
+                : language === 'en'
+                  ? 'Activate Exact Map Address'
+                  : 'ትክክለኛውን አድራሻ አግብር'}
+            </button>
+          )}
         </div>
-        <span className="font-bold text-[#111111] tabular-nums">
-          {language === 'en' ? `Est. courier: ETB ${feeEtb}` : `የማድረሻ ግምት፡ ${feeEtb} ብር`}
-        </span>
-      </div>
-      {address && (
-        <p className="text-[11px] text-[#5E5E5B]">
-          <strong className="text-[#111111]">{language === 'en' ? 'Pinned:' : 'የተመረጠው:'}</strong> {address}
-        </p>
+      ) : (
+        <>
+          {/* Distance & Fee Estimate Summary */}
+          <div className="flex flex-wrap items-center justify-between gap-2 border border-[#E6E6E2] bg-white px-3 py-2 text-[11px]">
+            <div className="flex items-center gap-1.5 text-[#5E5E5B]">
+              <Navigation className="h-3.5 w-3.5 text-[#C83228]" />
+              <span>
+                {zoneName} · <strong className="text-[#111111] tabular-nums">{distanceKm} km</strong>{' '}
+                {language === 'en' ? 'from Megenagna shop' : 'ከመገናኛ ሱቅ'}
+              </span>
+            </div>
+            <span className="font-bold text-[#111111] tabular-nums">
+              {language === 'en' ? `Est. courier: ETB ${feeEtb}` : `የማድረሻ ግምት፡ ${feeEtb} ብር`}
+            </span>
+          </div>
+          {address && (
+            <p className="text-[11px] text-[#5E5E5B]">
+              <strong className="text-[#111111]">{language === 'en' ? 'Pinned:' : 'የተመረጠው:'}</strong> {address}
+            </p>
+          )}
+        </>
       )}
     </div>
   );
@@ -552,7 +645,9 @@ export function DeliveryAddressMap({
   language,
   address,
   focusCoords,
+  mode = 'delivery',
   onLocationChange,
+  onActivateBranchLocation,
 }: DeliveryAddressMapProps) {
   const envKey = isUsableGoogleMapsKey(
     import.meta.env.VITE_GOOGLE_MAPS_API_KEY as string | undefined,
@@ -589,7 +684,14 @@ export function DeliveryAddressMap({
   }
 
   if (!apiKey) {
-    return <AddisZoneFallback language={language} onLocationChange={onLocationChange} />;
+    return (
+      <AddisZoneFallback
+        language={language}
+        mode={mode}
+        onLocationChange={onLocationChange}
+        onActivateBranchLocation={onActivateBranchLocation}
+      />
+    );
   }
 
   return (
@@ -603,7 +705,9 @@ export function DeliveryAddressMap({
         language={language}
         address={address}
         focusCoords={focusCoords}
+        mode={mode}
         onLocationChange={onLocationChange}
+        onActivateBranchLocation={onActivateBranchLocation}
       />
     </APIProvider>
   );

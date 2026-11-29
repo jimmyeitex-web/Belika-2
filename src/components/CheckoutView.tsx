@@ -1,4 +1,4 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import {
   Check,
   ChevronLeft,
@@ -12,6 +12,7 @@ import {
   Plus,
   RotateCcw,
   ShoppingBag,
+  ShieldCheck,
   Store,
   Tag,
   Trash2,
@@ -31,6 +32,7 @@ import {
   estimateAddisDeliveryFee,
   ETHIOPIA_REGIONAL_CITIES,
   FREE_DELIVERY_THRESHOLD,
+  getActivePaymentMethods,
   Language,
   OrderStatus,
   PaymentMethod,
@@ -46,6 +48,8 @@ import {
 interface CheckoutViewProps {
   language: Language;
   currentUser: AuthUser | null;
+  authToken?: string | null;
+  submittingOrder?: boolean;
   cartItems: CartItem[];
   cartCount: number;
   cartSubtotal: number;
@@ -80,6 +84,7 @@ interface CheckoutViewProps {
   paymentMethod: PaymentMethod;
   paymentReference: string;
   paymentProofImage: string | null;
+  chapaConfigured?: boolean;
 
   onBackToShop: () => void;
   onChangeQty: (itemId: string, diff: number) => void;
@@ -121,6 +126,8 @@ interface CheckoutViewProps {
 export function CheckoutView({
   language,
   currentUser,
+  authToken,
+  submittingOrder = false,
   cartItems,
   cartCount,
   cartSubtotal,
@@ -154,6 +161,7 @@ export function CheckoutView({
   paymentMethod,
   paymentReference,
   paymentProofImage,
+  chapaConfigured = false,
   onBackToShop,
   onChangeQty,
   onRemoveItem,
@@ -195,6 +203,144 @@ export function CheckoutView({
 
   const filteredOrders =
     orderFilter === 'all' ? orders : orders.filter((o) => o.status === orderFilter);
+
+  const activePaymentMethods = getActivePaymentMethods(activeBranchInfo, language, chapaConfigured);
+  const selectedPaymentOption =
+    activePaymentMethods.find((m) => m.id === paymentMethod) ?? null;
+
+  useEffect(() => {
+    if (!activePaymentMethods.some((m) => m.id === paymentMethod)) {
+      onSetPaymentMethod('cod');
+    }
+  }, [activePaymentMethods, paymentMethod, onSetPaymentMethod]);
+
+  const [isVerifyingPayment, setIsVerifyingPayment] = useState(false);
+  const [paymentVerifyResult, setPaymentVerifyResult] = useState<{
+    verified: boolean;
+    queuedForMerchantReview?: boolean;
+    gatewayTransactionId?: string;
+    verifiedAmount: number;
+    timestamp: string;
+    message?: string;
+  } | null>(null);
+  const [verifyErrorMsg, setVerifyErrorMsg] = useState<string | null>(null);
+  const [initializingChapa, setInitializingChapa] = useState(false);
+  const [chapaCheckoutUrl, setChapaCheckoutUrl] = useState<string | null>(null);
+  const [chapaInitError, setChapaInitError] = useState<string | null>(null);
+
+  const handleInitializeChapa = async () => {
+    if (!currentUser) {
+      setChapaInitError(
+        language === 'en'
+          ? 'Please sign in first to launch Chapa checkout.'
+          : 'ቻፓ ክፍያ ለመክፈት እባክዎ መጀመሪያ ይግቡ።',
+      );
+      return;
+    }
+    setInitializingChapa(true);
+    setChapaInitError(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/payments/chapa/initialize', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          amount: orderTotalWithDelivery,
+          customerName,
+          customerEmail,
+          customerPhone,
+        }),
+      });
+      const data = (await res.json().catch(() => ({}))) as {
+        checkoutUrl?: string;
+        txRef?: string;
+        error?: string;
+      };
+      if (!res.ok || !data.checkoutUrl || !data.txRef) {
+        setChapaInitError(data.error || 'Could not start Chapa payment session.');
+        return;
+      }
+      onSetPaymentReference(data.txRef);
+      setPaymentVerifyResult(null);
+      setVerifyErrorMsg(null);
+      setChapaCheckoutUrl(data.checkoutUrl);
+    } catch {
+      setChapaInitError('Network error while connecting to Chapa.');
+    } finally {
+      setInitializingChapa(false);
+    }
+  };
+
+  const handleRunVerifyPayment = async () => {
+    if (!currentUser) {
+      setVerifyErrorMsg(
+        language === 'en'
+          ? 'Please sign in first to validate a transfer reference.'
+          : 'የክፍያ ማረጋገጫ ቁጥር ለመመርመር እባክዎ መጀመሪያ ይግቡ።',
+      );
+      return;
+    }
+    if (!paymentReference.trim()) {
+      setVerifyErrorMsg(
+        language === 'en'
+          ? 'Please enter a reference number first.'
+          : 'እባክዎ መጀመሪያ የክፍያ ማረጋገጫ ቁጥር ያስገቡ።',
+      );
+      return;
+    }
+    setIsVerifyingPayment(true);
+    setVerifyErrorMsg(null);
+    try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const res = await fetch('/api/payments/verify', {
+        method: 'POST',
+        credentials: 'include',
+        headers,
+        body: JSON.stringify({
+          paymentMethod,
+          paymentReference: paymentReference.trim(),
+          expectedAmount: orderTotalWithDelivery,
+        }),
+      });
+      const data = await res.json();
+      if (res.ok && data.verified) {
+        setPaymentVerifyResult({
+          verified: true,
+          gatewayTransactionId: data.gatewayTransactionId,
+          verifiedAmount: data.verifiedAmount,
+          timestamp: data.timestamp,
+          message: data.message,
+        });
+        setVerifyErrorMsg(null);
+      } else if (res.ok && data.queuedForMerchantReview) {
+        setPaymentVerifyResult({
+          verified: false,
+          queuedForMerchantReview: true,
+          verifiedAmount: data.verifiedAmount,
+          timestamp: data.timestamp,
+          message: data.message,
+        });
+        setVerifyErrorMsg(null);
+      } else {
+        setPaymentVerifyResult(null);
+        setVerifyErrorMsg(data.error || 'Payment reference check failed.');
+      }
+    } catch {
+      setPaymentVerifyResult(null);
+      setVerifyErrorMsg('Could not reach Belika payment server.');
+    } finally {
+      setIsVerifyingPayment(false);
+    }
+  };
 
   const handleCopyAccount = (val: string, label: string) => {
     onCopyText(val, label);
@@ -655,13 +801,7 @@ export function CheckoutView({
                   {t.paymentMethodLabel}
                 </span>
                 <div className="grid gap-2 sm:grid-cols-3">
-                  {(
-                    [
-                      { id: 'cod', label: t.payCod },
-                      { id: 'telebirr', label: t.payTelebirr },
-                      { id: 'cbe', label: t.payCbe },
-                    ] as const
-                  ).map((method) => (
+                  {activePaymentMethods.map((method) => (
                     <button
                       key={method.id}
                       type="button"
@@ -669,7 +809,7 @@ export function CheckoutView({
                       className={`min-h-[40px] border px-2.5 py-2 text-[11px] font-semibold transition-colors ${
                         paymentMethod === method.id
                           ? 'border-[#111111] bg-[#111111] text-white'
-                          : 'border-[#DCDCD7] bg-[#F7F7F5] text-[#111111]'
+                          : 'border-[#DCDCD7] bg-[#F7F7F5] text-[#111111] hover:border-[#111111]'
                       }`}
                     >
                       {method.label}
@@ -677,82 +817,195 @@ export function CheckoutView({
                   ))}
                 </div>
 
-                {paymentMethod !== 'cod' && (
-                  <div className="mt-2 space-y-2 border border-[#E6E6E2] bg-[#F7F7F5] p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <p className="font-semibold text-[#111111]">
-                        {paymentMethod === 'telebirr'
-                          ? `Telebirr Merchant: ${activeBranchInfo.telebirrAccount}`
-                          : `CBE Account: ${activeBranchInfo.cbeAccount}`}
-                      </p>
-                      <button
-                        type="button"
-                        onClick={() =>
-                          handleCopyAccount(
-                            paymentMethod === 'telebirr'
-                              ? activeBranchInfo.telebirrAccount
-                              : activeBranchInfo.cbeAccount,
-                            paymentMethod,
-                          )
-                        }
-                        className="inline-flex items-center gap-1 border border-[#DCDCD7] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#111111] hover:border-[#111111]"
-                      >
-                        {copiedKey === paymentMethod ? (
-                          <Check className="h-3 w-3 text-[#1F5E3B]" />
-                        ) : (
-                          <Copy className="h-3 w-3" />
-                        )}
-                        <span>{copiedKey === paymentMethod ? 'Copied' : 'Copy'}</span>
-                      </button>
-                    </div>
-                    <input
-                      value={paymentReference}
-                      onChange={(e) => onSetPaymentReference(e.target.value)}
-                      placeholder={
-                        language === 'en'
-                          ? 'Transfer reference / FT number (optional)'
-                          : 'የክፍያ ማረጋገጫ ቁጥር (አማራጭ)'
-                      }
-                      className="w-full border border-[#DCDCD7] bg-white px-3 py-1.5 text-xs text-[#111111]"
-                    />
-                    <div className="flex flex-wrap items-center gap-2">
-                      <label className="inline-flex cursor-pointer items-center gap-1.5 border border-[#DCDCD7] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#111111] hover:border-[#111111]">
-                        <ImagePlus className="h-3.5 w-3.5 text-[#C83228]" />
-                        <span>
-                          {paymentProofImage
+                {selectedPaymentOption &&
+                  selectedPaymentOption.id !== 'cod' &&
+                  (selectedPaymentOption.account || selectedPaymentOption.id === 'chapa') && (
+                    <div className="mt-2 space-y-2 border border-[#E6E6E2] bg-[#F7F7F5] p-3 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <p className="font-semibold text-[#111111]">
+                          {selectedPaymentOption.id === 'chapa'
                             ? language === 'en'
-                              ? 'Change Payment Screenshot'
-                              : 'ማረጋገጫ ፎቶ ቀይር'
-                            : language === 'en'
-                              ? 'Attach Payment Screenshot (Optional)'
-                              : 'የክፍያ ስክሪንሾት አያይዝ (አማራጭ)'}
-                        </span>
-                        <input
-                          type="file"
-                          accept="image/*"
-                          onChange={onSelectPaymentProof}
-                          className="sr-only"
-                        />
-                      </label>
-                      {paymentProofImage && (
-                        <div className="flex items-center gap-1.5">
-                          <img
-                            src={paymentProofImage}
-                            alt="Payment proof"
-                            className="h-9 w-9 border border-[#DCDCD7] object-cover"
-                          />
+                              ? 'Chapa Live Reference Verification'
+                              : 'ቻፓ ቀጥታ የክፍያ ማረጋገጫ'
+                            : selectedPaymentOption.id === 'telebirr'
+                              ? 'Telebirr Merchant: '
+                              : `${selectedPaymentOption.label}: `}
+                          {selectedPaymentOption.account ? (
+                            <span className="font-mono tabular-nums">
+                              {selectedPaymentOption.account}
+                            </span>
+                          ) : null}
+                        </p>
+                        {selectedPaymentOption.account ? (
                           <button
                             type="button"
-                            onClick={onClearPaymentProof}
-                            className="text-[11px] font-semibold text-[#C83228] hover:underline"
+                            onClick={() =>
+                              handleCopyAccount(
+                                selectedPaymentOption.account,
+                                selectedPaymentOption.id,
+                              )
+                            }
+                            className="inline-flex shrink-0 items-center gap-1 border border-[#DCDCD7] bg-white px-2.5 py-1 text-[10px] font-semibold text-[#111111] hover:border-[#111111]"
                           >
-                            Remove
+                            {copiedKey === selectedPaymentOption.id ? (
+                              <Check className="h-3 w-3 text-[#1F5E3B]" />
+                            ) : (
+                              <Copy className="h-3 w-3" />
+                            )}
+                            <span>
+                              {copiedKey === selectedPaymentOption.id ? 'Copied' : 'Copy'}
+                            </span>
                           </button>
+                        ) : null}
+                      </div>
+                      {selectedPaymentOption.id === 'chapa' && (
+                        <div className="space-y-2 border border-[#DCDCD7] bg-white p-2.5">
+                          <button
+                            type="button"
+                            disabled={initializingChapa}
+                            onClick={() => void handleInitializeChapa()}
+                            className="inline-flex min-h-[38px] w-full items-center justify-center bg-[#1F5E3B] px-3 py-2 text-xs font-bold text-white transition hover:opacity-90 disabled:opacity-50"
+                          >
+                            {initializingChapa
+                              ? language === 'en'
+                                ? 'Creating Chapa Link...'
+                                : 'የቻፓ ሊንክ በመፍጠር ላይ...'
+                              : language === 'en'
+                                ? 'Create Chapa Checkout Link'
+                                : 'የቻፓ ክፍያ ሊንክ ፍጠር'}
+                          </button>
+                          {chapaCheckoutUrl && (
+                            <a
+                              href={chapaCheckoutUrl}
+                              target="_blank"
+                              rel="noopener noreferrer"
+                              className="inline-flex min-h-[36px] w-full items-center justify-center border border-[#1F5E3B] bg-[#F0FDF4] px-3 py-1.5 text-xs font-bold text-[#166534] hover:bg-[#DCFCE7]"
+                            >
+                              {language === 'en'
+                                ? 'Open Chapa Payment Page ↗'
+                                : 'የቻፓ ክፍያ ገጽ ክፈት ↗'}
+                            </a>
+                          )}
+                          {chapaInitError && (
+                            <p className="text-[11px] font-medium text-[#DC2626]">{chapaInitError}</p>
+                          )}
+                        </div>
+                      )}
+                      <input
+                        value={paymentReference}
+                        onChange={(e) => {
+                          onSetPaymentReference(e.target.value);
+                          setPaymentVerifyResult(null);
+                          setVerifyErrorMsg(null);
+                        }}
+                        placeholder={
+                          language === 'en'
+                            ? 'Transfer reference / FT number (e.g. FT24...)'
+                            : 'የክፍያ ማረጋገጫ ቁጥር (ለምሳሌ FT24...)'
+                        }
+                        className="w-full border border-[#DCDCD7] bg-white px-3 py-1.5 text-xs text-[#111111]"
+                      />
+                      <p className="text-[11px] text-[#5E5E5B]">
+                        {language === 'en'
+                          ? 'Belika staff confirms incoming Telebirr & bank transfers against the store account before dispatch.'
+                          : 'የበሊካ ሰራተኞች የገባውን ክፍያ ከመላክ በፊት በሱቁ ሂሳብ ላይ ያረጋግጣሉ።'}
+                      </p>
+                      <div className="flex flex-wrap items-center gap-2">
+                        <label className="inline-flex cursor-pointer items-center gap-1.5 border border-[#DCDCD7] bg-white px-3 py-1.5 text-[11px] font-semibold text-[#111111] hover:border-[#111111]">
+                          <ImagePlus className="h-3.5 w-3.5 text-[#C83228]" />
+                          <span>
+                            {paymentProofImage
+                              ? language === 'en'
+                                ? 'Change Payment Screenshot'
+                                : 'ማረጋገጫ ፎቶ ቀይር'
+                              : language === 'en'
+                                ? 'Attach Payment Screenshot (Optional)'
+                                : 'የክፍያ ስክሪንሾት አያይዝ (አማራጭ)'}
+                          </span>
+                          <input
+                            type="file"
+                            accept="image/*"
+                            onChange={onSelectPaymentProof}
+                            className="sr-only"
+                          />
+                        </label>
+                        {paymentProofImage && (
+                          <div className="flex items-center gap-1.5">
+                            <img
+                              src={paymentProofImage}
+                              alt="Payment proof"
+                              className="h-9 w-9 border border-[#DCDCD7] object-cover"
+                            />
+                            <button
+                              type="button"
+                              onClick={onClearPaymentProof}
+                              className="text-[11px] font-semibold text-[#C83228] hover:underline"
+                            >
+                              Remove
+                            </button>
+                          </div>
+                        )}
+                      </div>
+
+                      <button
+                        type="button"
+                        disabled={isVerifyingPayment || !paymentReference.trim()}
+                        onClick={() => void handleRunVerifyPayment()}
+                        className="inline-flex min-h-[40px] w-full items-center justify-center gap-1.5 bg-[#111111] px-4 py-2 text-xs font-bold text-white transition hover:bg-[#C83228] disabled:opacity-50"
+                      >
+                        <ShieldCheck className="h-4 w-4" />
+                        <span>
+                          {isVerifyingPayment
+                            ? (language === 'en' ? 'Checking transfer reference…' : 'ማረጋገጫውን እየፈተሸ ነው…')
+                            : (language === 'en' ? 'Check Reference & Reserve Payment' : 'የክፍያ ማረጋገጫ ቁጥሩን ፈትሽ')}
+                        </span>
+                      </button>
+
+                      {verifyErrorMsg && (
+                        <div className="border border-[#DC2626]/40 bg-[#FEF2F2] p-2.5 text-xs text-[#DC2626]">
+                          <div className="flex items-center justify-between font-bold">
+                            <span className="inline-flex items-center gap-1.5">
+                              <span className="h-2 w-2 rounded-full bg-[#DC2626]" />
+                              {language === 'en' ? 'Reference Rejected / Duplicate' : 'የክፍያ ቁጥር አልተቀበለም'}
+                            </span>
+                            <span className="bg-[#DC2626] px-2 py-0.5 text-[10px] text-white">Action Needed</span>
+                          </div>
+                          <p className="mt-1.5 text-[11px] text-[#991B1B]">{verifyErrorMsg}</p>
+                        </div>
+                      )}
+
+                      {paymentVerifyResult && paymentVerifyResult.verified && (
+                        <div className="border border-[#16A34A]/40 bg-[#EBF5EE] p-2.5 text-xs text-[#16A34A]">
+                          <div className="flex items-center justify-between font-bold">
+                            <span className="inline-flex items-center gap-1.5">
+                              <Check className="h-4 w-4 shrink-0" />
+                              {language === 'en' ? 'Gateway Verified' : 'በጌትዌይ ተረጋግጧል'}
+                            </span>
+                            <span className="bg-[#16A34A] px-2 py-0.5 text-[10px] uppercase text-white">Verified</span>
+                          </div>
+                          <p className="mt-1.5 text-[11px] text-[#111111]">
+                            Gateway Ref: <strong>{paymentVerifyResult.gatewayTransactionId}</strong> · Amount Matched: <strong>ETB {paymentVerifyResult.verifiedAmount.toLocaleString('en-US')}</strong>
+                          </p>
+                        </div>
+                      )}
+
+                      {paymentVerifyResult && !paymentVerifyResult.verified && paymentVerifyResult.queuedForMerchantReview && (
+                        <div className="border border-[#C5A059]/60 bg-[#FAF6EC] p-2.5 text-xs text-[#7A5B1D]">
+                          <div className="flex items-center justify-between font-bold">
+                            <span className="inline-flex items-center gap-1.5">
+                              <ShieldCheck className="h-4 w-4 shrink-0 text-[#B48222]" />
+                              {language === 'en' ? 'Reference Valid · Awaits Store Confirmation' : 'ቁጥሩ ትክክል ነው · በሱቅ ይረጋገጣል'}
+                            </span>
+                            <span className="bg-[#B48222] px-2 py-0.5 text-[10px] uppercase text-white">Pending Review</span>
+                          </div>
+                          <p className="mt-1.5 text-[11px] text-[#4B3A16]">
+                            {paymentVerifyResult.message ||
+                              `Expected ETB ${paymentVerifyResult.verifiedAmount.toLocaleString('en-US')}. Belika staff will confirm receipt before dispatch.`}
+                          </p>
                         </div>
                       )}
                     </div>
-                  </div>
-                )}
+                  )}
               </div>
 
               {/* Promo Code */}
@@ -847,13 +1100,18 @@ export function CheckoutView({
 
               <button
                 type="submit"
-                className="mt-4 min-h-[48px] w-full bg-[#C83228] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#AA271E]"
+                disabled={submittingOrder}
+                className="mt-4 min-h-[48px] w-full bg-[#C83228] px-4 py-3 text-sm font-semibold text-white transition-colors hover:bg-[#AA271E] disabled:opacity-60"
               >
-                {currentUser
-                  ? t.submitRequest
-                  : language === 'en'
-                    ? 'Sign In / Create Account to Order'
-                    : 'ለማዘዝ ይግቡ / መለያ ይፍጠሩ'}
+                {submittingOrder
+                  ? language === 'en'
+                    ? 'Submitting Order…'
+                    : 'ትዕዛዝ በመላክ ላይ…'
+                  : currentUser
+                    ? t.submitRequest
+                    : language === 'en'
+                      ? 'Sign In / Create Account to Order'
+                      : 'ለማዘዝ ይግቡ / መለያ ይፍጠሩ'}
               </button>
             </div>
           </form>

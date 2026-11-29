@@ -28,9 +28,49 @@ type CustomerTab = 'shop' | 'wishlist' | 'cart';
 type StaffSection = 'orders' | 'waitlist' | 'catalog' | 'categories' | 'promos' | 'stock' | 'admin';
 type SortOption = 'featured' | 'bestselling' | 'price-asc' | 'price-desc' | 'rating';
 type PriceBand = 'all' | 'under-2500' | '2500-5000' | 'over-5000';
-type PaymentMethod = 'cod' | 'telebirr' | 'cbe';
+type EthiopianBankId =
+  | 'boa'
+  | 'cbe'
+  | 'awash'
+  | 'dashen'
+  | 'wegagen'
+  | 'hibret'
+  | 'zemen'
+  | 'nib'
+  | 'coop'
+  | 'bunna'
+  | 'enat'
+  | 'berhan'
+  | 'oromia'
+  | 'abay'
+  | 'amhara';
+
+type PaymentMethod = 'cod' | 'telebirr' | 'chapa' | EthiopianBankId;
 type DeliveryProvider = 'mela' | 'addis-courier' | 'regional-parcel' | 'pickup';
 type UserRole = 'customer' | 'merchant' | 'owner';
+
+const ETHIOPIAN_BANKS: Array<{
+  id: EthiopianBankId;
+  shortName: string;
+  name: string;
+  nameAm: string;
+}> = [
+  { id: 'boa', shortName: 'BOA', name: 'Bank of Abyssinia (BOA)', nameAm: 'አቢሲኒያ ባንክ (BOA)' },
+  { id: 'cbe', shortName: 'CBE', name: 'Commercial Bank of Ethiopia (CBE)', nameAm: 'የኢትዮጵያ ንግድ ባንክ (CBE)' },
+  { id: 'awash', shortName: 'Awash', name: 'Awash Bank', nameAm: 'አዋሽ ባንክ' },
+  { id: 'dashen', shortName: 'Dashen', name: 'Dashen Bank', nameAm: 'ዳሽን ባንክ' },
+  { id: 'wegagen', shortName: 'Wegagen', name: 'Wegagen Bank', nameAm: 'ወጋገን ባንክ' },
+  { id: 'hibret', shortName: 'Hibret', name: 'Hibret Bank', nameAm: 'ህብረት ባንክ' },
+  { id: 'zemen', shortName: 'Zemen', name: 'Zemen Bank', nameAm: 'ዘመን ባንክ' },
+  { id: 'nib', shortName: 'Nib', name: 'Nib International Bank', nameAm: 'ንብ ባንክ' },
+  { id: 'coop', shortName: 'Coop', name: 'Cooperative Bank of Oromia', nameAm: 'የኦሮሚያ ህብረት ስራ ባንክ' },
+  { id: 'bunna', shortName: 'Bunna', name: 'Bunna Bank', nameAm: 'ቡና ባንክ' },
+  { id: 'enat', shortName: 'Enat', name: 'Enat Bank', nameAm: 'እናት ባንክ' },
+  { id: 'berhan', shortName: 'Berhan', name: 'Berhan Bank', nameAm: 'ብርሃን ባንክ' },
+  { id: 'oromia', shortName: 'Oromia', name: 'Oromia Bank', nameAm: 'ኦሮሚያ ባንክ' },
+  { id: 'abay', shortName: 'Abay', name: 'Abay Bank', nameAm: 'አባይ ባንክ' },
+  { id: 'amhara', shortName: 'Amhara', name: 'Amhara Bank', nameAm: 'አማራ ባንክ' },
+];
 
 type BranchInfo = {
   department: BranchDepartment;
@@ -51,7 +91,88 @@ type BranchInfo = {
   hoursAm: string;
   telebirrAccount: string;
   cbeAccount: string;
+  bankAccounts?: Partial<Record<EthiopianBankId, string>>;
 };
+
+function createDefaultBankAccounts(): Record<EthiopianBankId, string> {
+  return {
+    boa: '150114877',
+    cbe: '',
+    awash: '',
+    dashen: '',
+    wegagen: '',
+    hibret: '',
+    zemen: '',
+    nib: '',
+    coop: '',
+    bunna: '',
+    enat: '',
+    berhan: '',
+    oromia: '',
+    abay: '',
+    amhara: '',
+  };
+}
+
+function getBankAccountNumber(branch: BranchInfo, bankId: EthiopianBankId): string {
+  const fromMap = (branch.bankAccounts?.[bankId] ?? '').trim();
+  if (fromMap) return fromMap;
+  if (bankId === 'cbe') return (branch.cbeAccount ?? '').trim();
+  return '';
+}
+
+function getActivePaymentMethods(
+  branch: BranchInfo,
+  language: Language,
+  chapaConfigured = false,
+): Array<{ id: PaymentMethod; shortLabel: string; label: string; account: string }> {
+  const methods: Array<{ id: PaymentMethod; shortLabel: string; label: string; account: string }> = [
+    {
+      id: 'cod',
+      shortLabel: 'COD',
+      label: language === 'en' ? 'Cash on Delivery' : 'በጥሬ ገንዘብ',
+      account: '',
+    },
+  ];
+  if (chapaConfigured) {
+    methods.push({
+      id: 'chapa',
+      shortLabel: 'Chapa',
+      label: language === 'en' ? 'Chapa (Telebirr / CBE / Cards)' : 'ቻፓ (ቴሌብር / ባንክ)',
+      account: '',
+    });
+  }
+  const telebirr = (branch.telebirrAccount ?? '').trim();
+  if (telebirr) {
+    methods.push({
+      id: 'telebirr',
+      shortLabel: 'Telebirr',
+      label: 'Telebirr',
+      account: telebirr,
+    });
+  }
+  for (const bank of ETHIOPIAN_BANKS) {
+    const account = getBankAccountNumber(branch, bank.id);
+    if (account) {
+      methods.push({
+        id: bank.id,
+        shortLabel: bank.shortName,
+        label: language === 'en' ? bank.name : bank.nameAm,
+        account,
+      });
+    }
+  }
+  return methods;
+}
+
+function formatPaymentMethodLabel(method: string | undefined, language: Language = 'en'): string {
+  if (!method || method === 'cod') return language === 'en' ? 'Cash on Delivery' : 'በጥሬ ገንዘብ';
+  if (method === 'chapa') return language === 'en' ? 'Chapa Online Checkout' : 'ቻፓ ኦንላይን ክፍያ';
+  if (method === 'telebirr') return 'Telebirr';
+  const bank = ETHIOPIAN_BANKS.find((b) => b.id === method);
+  if (bank) return language === 'en' ? bank.name : bank.nameAm;
+  return method.toUpperCase();
+}
 
 type AuthUser = {
   id: string;
@@ -75,6 +196,20 @@ type SupportMessage = {
   message: string;
   reply?: string;
   status: 'open' | 'resolved';
+  createdAt: string;
+};
+
+type AppNotification = {
+  id: string;
+  userId?: string;
+  contact?: string;
+  title: string;
+  titleAm: string;
+  body: string;
+  bodyAm: string;
+  kind: 'order' | 'support' | 'waitlist' | 'system';
+  orderId?: string;
+  isRead: boolean;
   createdAt: string;
 };
 
@@ -229,6 +364,13 @@ type CustomerProfile = {
   preferredZone?: string;
 };
 
+type PaymentVerificationStatus =
+  | 'cod'
+  | 'pending_merchant_review'
+  | 'gateway_verified'
+  | 'merchant_verified'
+  | 'rejected';
+
 type StoreOrder = {
   id: string;
   userId?: string;
@@ -242,6 +384,12 @@ type StoreOrder = {
   paymentMethod?: PaymentMethod;
   paymentReference?: string;
   paymentProofImage?: string;
+  paymentStatus?: PaymentVerificationStatus;
+  paymentVerifiedAt?: string;
+  paymentVerifiedBy?: string;
+  deliveryRiderName?: string;
+  deliveryRiderPhone?: string;
+  cancellationReason?: string;
   promoCode?: string;
   discountAmount?: number;
   deliveryAddress?: string;
@@ -293,9 +441,9 @@ type VisualSearchResult = {
 
 const SHARED_API_BASE = 'https://ais-pre-jwwr5pzpayxofzxs32bi3w-13977699166.europe-west2.run.app';
 const DEV_API_BASE = 'https://ais-dev-jwwr5pzpayxofzxs32bi3w-13977699166.europe-west2.run.app';
-const DEFAULT_API_BASE = SHARED_API_BASE;
+const DEFAULT_API_BASE = process.env.EXPO_PUBLIC_API_URL || SHARED_API_BASE;
 const INSTAGRAM_URL = 'https://www.instagram.com/belika.store/';
-const BELIKA_SHOP_COORDS: DeliveryCoordinates = { lat: 9.0054, lng: 38.7636 };
+const BELIKA_SHOP_COORDS: DeliveryCoordinates = { lat: 9.0205, lng: 38.8022 };
 const FREE_DELIVERY_THRESHOLD = 5000;
 
 const DEFAULT_PROMO_CODES: PromoCode[] = [
@@ -347,7 +495,7 @@ const SIZE_GUIDE_CHARTS = {
   ],
 };
 
-const SHARED_PROXY_TOKEN = 'one_token_to_rule_them_all';
+const SHARED_PROXY_TOKEN = process.env.EXPO_PUBLIC_PROXY_TOKEN || '';
 const primedProxyOrigins = new Map<string, Promise<boolean>>();
 
 function getUrlOrigin(url: string): string | null {
@@ -356,7 +504,7 @@ function getUrlOrigin(url: string): string | null {
 }
 
 async function ensureSharedProxySession(baseOrUrl: string): Promise<boolean> {
-  if (Platform.OS === 'web') return true;
+  if (Platform.OS === 'web' || !SHARED_PROXY_TOKEN) return true;
   const origin = getUrlOrigin(baseOrUrl);
   if (!origin || !origin.includes('ais-pre-')) return true;
 
@@ -366,7 +514,7 @@ async function ensureSharedProxySession(baseOrUrl: string): Promise<boolean> {
   const task = (async () => {
     try {
       const res1 = await fetch(
-        `${origin}/api/health?__aistudio_auth_token=${SHARED_PROXY_TOKEN}`,
+        `${origin}/api/health?__aistudio_auth_token=${encodeURIComponent(SHARED_PROXY_TOKEN)}`,
         { credentials: 'include' },
       );
       const text1 = (await res1.text()).trim();
@@ -394,27 +542,29 @@ async function ensureSharedProxySession(baseOrUrl: string): Promise<boolean> {
 
 function buildProxyRequestInit(url: string, options?: RequestInit): RequestInit {
   const init: RequestInit = { ...options, credentials: 'include' };
-  if (Platform.OS !== 'web' && url.includes('ais-pre-')) {
-    const rawHeaders = options?.headers as Record<string, string> | undefined;
-    const hasCookie =
-      rawHeaders && Object.keys(rawHeaders).some((k) => k.toLowerCase() === 'cookie');
+  const rawHeaders = (options?.headers as Record<string, string> | undefined) ?? {};
+  const mergedHeaders: Record<string, string> = {
+    'X-Requested-With': 'XMLHttpRequest',
+    ...rawHeaders,
+  };
+  if (Platform.OS !== 'web' && SHARED_PROXY_TOKEN && url.includes('ais-pre-')) {
+    const hasCookie = Object.keys(mergedHeaders).some((k) => k.toLowerCase() === 'cookie');
     if (!hasCookie) {
-      init.headers = {
-        ...(rawHeaders || {}),
-        Cookie: `__SECURE-aistudio_auth_token=${SHARED_PROXY_TOKEN}`,
-      };
+      mergedHeaders.Cookie = `__SECURE-aistudio_auth_token=${SHARED_PROXY_TOKEN}`;
     }
   }
+  init.headers = mergedHeaders;
   return init;
 }
 
 async function proxyFetch(url: string, options?: RequestInit): Promise<Response> {
-  if (Platform.OS !== 'web' && url.includes('ais-pre-')) {
+  if (Platform.OS !== 'web' && SHARED_PROXY_TOKEN && url.includes('ais-pre-')) {
     await ensureSharedProxySession(url);
   }
   const res = await fetch(url, buildProxyRequestInit(url, options));
   if (
     Platform.OS !== 'web' &&
+    SHARED_PROXY_TOKEN &&
     url.includes('ais-pre-') &&
     (res.url?.includes('__cookie_check') || res.url?.includes('applet-auth-bridge') || res.status === 405)
   ) {
@@ -553,63 +703,92 @@ const DEFAULT_BRANCHES: Record<BranchDepartment, BranchInfo> = {
     department: 'Women',
     title: 'Belika Women Boutique',
     titleAm: 'ቤሊካ ሴቶች ቡቲክ',
-    address: 'Bole Medhanialem · Morning Star Mall Area, 2nd Floor',
-    addressAm: 'ቦሌ መድኃኔዓለም · ሞርኒንግ ስታር አካባቢ፣ 2ኛ ፎቅ',
-    landmark: 'Near Bole Medhanialem Church',
-    landmarkAm: 'ቦሌ መድኃኔዓለም ቤተክርስቲያን አጠገብ',
-    salesPhone: '+251 911 24 00 11',
-    supportPhone: '+251 911 24 00 99',
-    telegramChannel: 'https://t.me/a_z0blc',
-    telegramSupport: 'https://t.me/a_z0blc',
-    tiktokUrl: 'https://www.tiktok.com/@belika.women',
-    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=8.9974,38.7868',
-    coords: { lat: 8.9974, lng: 38.7868 },
+    address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+    addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+    landmark: 'Megenagna Square · Genet Commercial Center',
+    landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+    salesPhone: '0917229698',
+    supportPhone: '0916084404',
+    telegramChannel: 'https://t.me/belikawomen',
+    telegramSupport: 'https://t.me/belikawomen',
+    tiktokUrl: '',
+    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
+    coords: { lat: 9.0205, lng: 38.8022 },
     hours: 'Mon–Sat 9:00 AM – 8:00 PM',
     hoursAm: 'ሰኞ–ቅዳሜ 3:00–2:00',
-    telebirrAccount: '0911-240-011',
-    cbeAccount: '1000-2400-11001',
+    telebirrAccount: '0917229698',
+    cbeAccount: '',
+    bankAccounts: createDefaultBankAccounts(),
   },
   Men: {
     department: 'Men',
     title: 'Belika Man Flagship',
     titleAm: 'ቤሊካ ወንዶች መደብር',
-    address: 'Bole Olympia · Dembel City Center Wing, Ground Floor',
-    addressAm: 'ቦሌ ኦሎምፒያ · ደምበል ሲቲ ሴንተር፣ ምድር ቤት',
-    landmark: 'Opposite Olympia Traffic Light',
-    landmarkAm: 'ኦሎምፒያ መብራት ፊት ለፊት',
-    salesPhone: '+251 911 24 00 22',
-    supportPhone: '+251 911 24 00 99',
-    telegramChannel: 'https://t.me/Belika2016',
-    telegramSupport: 'https://t.me/Belika2016',
-    tiktokUrl: 'https://www.tiktok.com/@belika.man',
-    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0054,38.7636',
-    coords: { lat: 9.0054, lng: 38.7636 },
+    address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+    addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+    landmark: 'Megenagna Square · Genet Commercial Center',
+    landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+    salesPhone: '0917229698',
+    supportPhone: '0916084404',
+    telegramChannel: 'https://t.me/belikaman',
+    telegramSupport: 'https://t.me/belikaman',
+    tiktokUrl: '',
+    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
+    coords: { lat: 9.0205, lng: 38.8022 },
     hours: 'Mon–Sat 9:00 AM – 8:30 PM',
     hoursAm: 'ሰኞ–ቅዳሜ 3:00–2:30',
-    telebirrAccount: '0911-240-022',
-    cbeAccount: '1000-2400-22002',
+    telebirrAccount: '0917229698',
+    cbeAccount: '',
+    bankAccounts: createDefaultBankAccounts(),
   },
   Kids: {
     department: 'Kids',
     title: 'Belika Kids Corner',
     titleAm: 'ቤሊካ ልጆች ክፍል',
-    address: 'Megenagna · Zefmesh Grand Mall, 3rd Floor',
-    addressAm: 'መገናኛ · ዘፍመሽ ግራንድ ሞል፣ 3ኛ ፎቅ',
-    landmark: 'Near Megenagna Square',
-    landmarkAm: 'መገናኛ አደባባይ አጠገብ',
-    salesPhone: '+251 911 24 00 33',
-    supportPhone: '+251 911 24 00 99',
-    telegramChannel: 'https://t.me/KB05q',
-    telegramSupport: 'https://t.me/KB05q',
-    tiktokUrl: 'https://www.tiktok.com/@belika.kids',
+    address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+    addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+    landmark: 'Megenagna Square · Genet Commercial Center',
+    landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+    salesPhone: '0917229698',
+    supportPhone: '0916084404',
+    telegramChannel: 'https://t.me/belikakids',
+    telegramSupport: 'https://t.me/belikakids',
+    tiktokUrl: '',
     mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
     coords: { lat: 9.0205, lng: 38.8022 },
     hours: 'Mon–Sat 9:30 AM – 7:30 PM',
     hoursAm: 'ሰኞ–ቅዳሜ 3:30–1:30',
-    telebirrAccount: '0911-240-033',
-    cbeAccount: '1000-2400-33003',
+    telebirrAccount: '0917229698',
+    cbeAccount: '',
+    bankAccounts: createDefaultBankAccounts(),
   },
 };
+
+function normalizeBranchMap(
+  raw: Partial<Record<BranchDepartment, Partial<BranchInfo>>> | null | undefined,
+): Record<BranchDepartment, BranchInfo> {
+  const depts: BranchDepartment[] = ['Women', 'Men', 'Kids'];
+  const out = {} as Record<BranchDepartment, BranchInfo>;
+  for (const dep of depts) {
+    const def = DEFAULT_BRANCHES[dep];
+    const inc = raw?.[dep];
+    const defaultBanks = createDefaultBankAccounts();
+    const mergedBanks = { ...defaultBanks, ...(inc?.bankAccounts ?? {}) };
+    if (inc?.cbeAccount !== undefined && inc?.bankAccounts?.cbe === undefined) {
+      mergedBanks.cbe = inc.cbeAccount;
+    }
+    out[dep] = {
+      ...def,
+      ...(inc ?? {}),
+      department: dep,
+      coords: inc?.coords?.lat && inc?.coords?.lng ? inc.coords : def.coords,
+      tiktokUrl: typeof inc?.tiktokUrl === 'string' ? inc.tiktokUrl.trim() : def.tiktokUrl,
+      bankAccounts: mergedBanks,
+      cbeAccount: typeof mergedBanks.cbe === 'string' ? mergedBanks.cbe : def.cbeAccount,
+    };
+  }
+  return out;
+}
 
 const SIZE_PRESETS = {
   apparel: ['XS', 'S', 'M', 'L', 'XL', 'XXL', '3XL'],
@@ -1201,7 +1380,7 @@ const STORAGE_KEYS = {
   movements: 'belika:v1:movements',
   promos: 'belika:v1:promos',
   profile: 'belika:v1:profile',
-  branches: 'belika:v1:branches',
+  branches: 'belika:v2:branches',
   supportMessages: 'belika:v1:supportMessages',
   waitlist: 'belika:v1:waitlist',
   apiBaseUrl: 'belika:v2:apiBaseUrl',
@@ -1270,11 +1449,11 @@ const COPY = {
     customerName: 'Customer name',
     customerPhone: 'Contact phone',
     fulfillment: 'Receiving method',
-    pickup: 'Shop pickup (Bole)',
+    pickup: 'Shop pickup (Megenagna)',
     delivery: 'Addis delivery',
     deliveryAddress: 'Delivery address (Sub-city & street)',
     deliveryLandmark: 'Nearby landmark / gate / floor',
-    deliveryFeeNote: 'Estimated courier fee is calculated by Addis zone distance from Bole.',
+    deliveryFeeNote: 'Estimated courier fee is calculated by Addis zone distance from Megenagna.',
     deliveryAddressRequired: 'Enter or select a delivery address.',
     orderSummary: 'Order summary',
     submitRequest: 'Submit order request',
@@ -1365,11 +1544,11 @@ const COPY = {
     customerName: 'የደንበኛ ስም',
     customerPhone: 'ስልክ ቁጥር',
     fulfillment: 'የመቀበያ መንገድ',
-    pickup: 'በሱቅ መውሰድ (ቦሌ)',
+    pickup: 'በሱቅ መውሰድ (መገናኛ)',
     delivery: 'አዲስ አበባ ማድረስ',
     deliveryAddress: 'የማድረሻ አድራሻ (ክፍለ ከተማና ሰፈር)',
     deliveryLandmark: 'የቅርብ ምልክት / በር',
-    deliveryFeeNote: 'የማድረሻ ዋጋ ከቦሌ ሱቃችን ርቀት አንጻር ይገመታል።',
+    deliveryFeeNote: 'የማድረሻ ዋጋ ከመገናኛ ሱቃችን ርቀት አንጻር ይገመታል።',
     deliveryAddressRequired: 'እባክዎ የማድረሻ አድራሻ ይምረጡ ወይም ያስገቡ።',
     orderSummary: 'የትዕዛዝ ማጠቃለያ',
     submitRequest: 'የትዕዛዝ ጥያቄ አስቀምጥ',
@@ -1857,6 +2036,93 @@ function ZoomablePhoto({
   );
 }
 
+function TrackerStepRow({
+  label,
+  done,
+  isCurrent,
+}: {
+  label: string;
+  done: boolean;
+  isCurrent: boolean;
+}) {
+  const pulseAnim = useRef(new Animated.Value(0)).current;
+
+  useEffect(() => {
+    if (!isCurrent) {
+      pulseAnim.setValue(0);
+      return;
+    }
+    const loop = Animated.loop(
+      Animated.sequence([
+        Animated.timing(pulseAnim, {
+          toValue: 1,
+          duration: 850,
+          useNativeDriver: true,
+        }),
+        Animated.timing(pulseAnim, {
+          toValue: 0,
+          duration: 850,
+          useNativeDriver: true,
+        }),
+      ]),
+    );
+    loop.start();
+    return () => {
+      loop.stop();
+    };
+  }, [isCurrent, pulseAnim]);
+
+  const dotScale = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.2],
+  });
+
+  const haloScale = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [1, 1.9],
+  });
+
+  const haloOpacity = pulseAnim.interpolate({
+    inputRange: [0, 1],
+    outputRange: [0.45, 0.1],
+  });
+
+  return (
+    <View style={styles.trackerStepRow}>
+      <View style={styles.trackerDotWrap}>
+        {isCurrent && (
+          <Animated.View
+            style={[
+              styles.trackerDotPulseRing,
+              {
+                transform: [{ scale: haloScale }],
+                opacity: haloOpacity,
+              },
+            ]}
+          />
+        )}
+        <Animated.View
+          style={[
+            styles.trackerDot,
+            done && styles.trackerDotActive,
+            isCurrent && styles.trackerDotCurrent,
+            isCurrent && { transform: [{ scale: dotScale }] },
+          ]}
+        />
+      </View>
+      <Text
+        style={[
+          styles.trackerStepText,
+          done && styles.trackerStepTextActive,
+          isCurrent && styles.trackerStepTextCurrent,
+        ]}
+      >
+        {label}
+      </Text>
+    </View>
+  );
+}
+
 export default function App() {
   const [language, setLanguage] = useState<Language>('en');
   const [activeTab, setActiveTab] = useState<CustomerTab>('shop');
@@ -1930,6 +2196,8 @@ export default function App() {
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
   const [authToken, setAuthToken] = useState<string | null>(null);
   const [hasOwnerSetup, setHasOwnerSetup] = useState<boolean>(true);
+  const [passcodeRequired, setPasscodeRequired] = useState<boolean>(false);
+  const [chapaConfigured, setChapaConfigured] = useState<boolean>(false);
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'claim-owner'>('signin');
   const [authName, setAuthName] = useState('');
@@ -1944,6 +2212,15 @@ export default function App() {
   const [otpCode, setOtpCode] = useState('');
   const [pendingOtpEmail, setPendingOtpEmail] = useState('');
   const [devOtpHint, setDevOtpHint] = useState<string | null>(null);
+  const [resetStep, setResetStep] = useState<'request' | 'verify' | null>(null);
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [showResetPassword, setShowResetPassword] = useState(false);
+  const [devResetHint, setDevResetHint] = useState<string | null>(null);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
 
   const [branches, setBranches] = useState<Record<BranchDepartment, BranchInfo>>(DEFAULT_BRANCHES);
   const [supportMessages, setSupportMessages] = useState<SupportMessage[]>([]);
@@ -1980,6 +2257,7 @@ export default function App() {
   const [newStaffRole, setNewStaffRole] = useState<UserRole>('merchant');
   const [newStaffBranch, setNewStaffBranch] = useState<Department>('All');
   const [editingBranchDept, setEditingBranchDept] = useState<BranchDepartment>('Women');
+  const [adminSubTab, setAdminSubTab] = useState<'locations' | 'payments' | 'social' | 'team'>('locations');
   const [adminFeedback, setAdminFeedback] = useState<string | null>(null);
 
   const mainScrollRef = useRef<React.ComponentRef<typeof ScrollView>>(null);
@@ -2051,6 +2329,13 @@ export default function App() {
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('cod');
   const [paymentReference, setPaymentReference] = useState('');
   const [paymentProofImage, setPaymentProofImage] = useState<string | undefined>(undefined);
+  const [submittingOrder, setSubmittingOrder] = useState(false);
+  const [chapaInitializing, setChapaInitializing] = useState(false);
+  const [paymentVerifyChecking, setPaymentVerifyChecking] = useState(false);
+  const [paymentVerifyFeedback, setPaymentVerifyFeedback] = useState<{
+    status: 'verified' | 'pending' | 'error';
+    message: string;
+  } | null>(null);
   const [promoInput, setPromoInput] = useState('');
   const [appliedPromoCode, setAppliedPromoCode] = useState<string | null>(null);
   const [promoFeedback, setPromoFeedback] = useState<string | null>(null);
@@ -2146,7 +2431,7 @@ export default function App() {
         if (savedBranches) {
           const parsed = JSON.parse(savedBranches);
           if (parsed && parsed.Women && parsed.Men && parsed.Kids) {
-            setBranches(parsed);
+            setBranches(normalizeBranchMap(parsed));
           }
         }
         if (savedSupport) {
@@ -2219,6 +2504,12 @@ export default function App() {
             return;
           }
           setServerReachable('online');
+          try {
+            const parsedHealth = JSON.parse(text) as { chapaConfigured?: boolean };
+            setChapaConfigured(Boolean(parsedHealth?.chapaConfigured));
+          } catch {
+            // ignore non-json health payload
+          }
         })
         .catch(() => {
           if (active) setServerReachable('offline');
@@ -2226,19 +2517,41 @@ export default function App() {
       proxyFetch(`${base}/api/store/branches`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (active && data?.branches?.Women) setBranches(data.branches);
+          if (active && data?.branches?.Women) setBranches(normalizeBranchMap(data.branches));
         })
         .catch(() => {});
       proxyFetch(`${base}/api/auth/status`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (active && typeof data?.hasOwner === 'boolean') setHasOwnerSetup(data.hasOwner);
+          if (active && typeof data?.hasOwner === 'boolean') {
+            setHasOwnerSetup(data.hasOwner);
+            setPasscodeRequired(Boolean(data.passcodeRequired));
+          }
         })
         .catch(() => {});
-      proxyFetch(`${base}/api/waitlist`)
+      proxyFetch(`${base}/api/products`)
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
-          if (active && Array.isArray(data?.waitlist)) setWaitlistEntries(data.waitlist);
+          if (active && Array.isArray(data?.products) && data.products.length > 0) {
+            setProducts(
+              (data.products as Product[]).map((item) => {
+                const defaultMatch = DEFAULT_PRODUCTS.find((d) => d.id === item.id);
+                return {
+                  ...defaultMatch,
+                  ...item,
+                  category: item.category || defaultMatch?.category || 'Dresses & Kemis',
+                  images: item.images?.length ? item.images : defaultMatch?.images,
+                  variants: item.variants?.length ? item.variants : defaultMatch?.variants,
+                };
+              }),
+            );
+          }
+        })
+        .catch(() => {});
+      proxyFetch(`${base}/api/promos`)
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (active && Array.isArray(data?.promos)) setPromos(data.promos as PromoCode[]);
         })
         .catch(() => {});
     })();
@@ -2246,6 +2559,60 @@ export default function App() {
       active = false;
     };
   }, [apiBaseUrl]);
+
+  useEffect(() => {
+    if (!authToken) {
+      setNotifications([]);
+      setUnreadNotificationCount(0);
+      return;
+    }
+    let active = true;
+    const base = apiBaseUrl.replace(/\/+$/, '');
+    const authHeaders = { Authorization: `Bearer ${authToken}` };
+
+    proxyFetch(`${base}/api/notifications`, {
+      headers: authHeaders,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.notifications)) {
+          setNotifications(data.notifications as AppNotification[]);
+          setUnreadNotificationCount(Number(data.unreadCount) || 0);
+        }
+      })
+      .catch(() => {});
+
+    proxyFetch(`${base}/api/orders`, {
+      headers: authHeaders,
+    })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.orders)) {
+          const serverOrders = data.orders as StoreOrder[];
+          const serverIds = new Set(serverOrders.map((o) => o.id));
+          setOrders((prev) => [
+            ...serverOrders,
+            ...prev.filter((o) => !serverIds.has(o.id)),
+          ]);
+        }
+      })
+      .catch(() => {});
+
+    if (currentUser?.role === 'merchant' || currentUser?.role === 'owner') {
+      proxyFetch(`${base}/api/waitlist`, {
+        headers: authHeaders,
+      })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (active && Array.isArray(data?.waitlist)) setWaitlistEntries(data.waitlist);
+        })
+        .catch(() => {});
+    }
+
+    return () => {
+      active = false;
+    };
+  }, [authToken, currentUser?.role, apiBaseUrl]);
 
   useEffect(() => {
     if (!storageReady) return;
@@ -3019,7 +3386,7 @@ export default function App() {
       }
       const res = await ImagePicker.launchImageLibraryAsync({
         mediaTypes: ['images'],
-        quality: 0.5,
+        quality: 0.35,
         base64: true,
       });
       if (res.canceled || !res.assets?.[0]) return;
@@ -3035,21 +3402,28 @@ export default function App() {
   };
 
   const loadOwnerDirectory = async (token: string) => {
+    const base = apiBaseUrl.replace(/\/+$/, '');
     try {
-      const base = apiBaseUrl.replace(/\/+$/, '');
-      const data = await safeFetchJson<{ users?: AuthUser[] }>(`${base}/api/admin/staff`, {
+      const data = await safeFetchJson<{ staff?: AuthUser[] }>(`${base}/api/admin/staff`, {
         headers: { Authorization: `Bearer ${token}` },
       });
-      if (Array.isArray(data.users)) setStaffAccounts(data.users);
+      if (Array.isArray(data.staff)) setStaffAccounts(data.staff);
     } catch {
       // ignore if offline
     }
     try {
-      const base = apiBaseUrl.replace(/\/+$/, '');
       const sData = await safeFetchJson<{ messages?: SupportMessage[] }>(`${base}/api/support`, {
         headers: { Authorization: `Bearer ${token}` },
       });
       if (Array.isArray(sData.messages)) setSupportMessages(sData.messages);
+    } catch {
+      // ignore
+    }
+    try {
+      const wData = await safeFetchJson<{ waitlist?: WaitlistEntry[] }>(`${base}/api/waitlist`, {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      if (Array.isArray(wData.waitlist)) setWaitlistEntries(wData.waitlist);
     } catch {
       // ignore
     }
@@ -3075,6 +3449,7 @@ export default function App() {
               identifier: emailInput,
               password: authPassword,
               isOwner: authMode === 'claim-owner',
+              passcode: authMode === 'claim-owner' ? authOwnerPin.trim() || undefined : undefined,
             }),
           },
         );
@@ -3095,7 +3470,7 @@ export default function App() {
               name: authName.trim() || 'Belika Owner',
               identifier: authIdentifier.trim(),
               password: authPassword,
-              ownerPin: authOwnerPin.trim(),
+              passcode: authOwnerPin.trim() || undefined,
             }),
           },
         );
@@ -3223,6 +3598,110 @@ export default function App() {
     setShowAuthModal(false);
   };
 
+  const requestResetOtp = async () => {
+    setAuthError(null);
+    const clean = resetIdentifier.trim();
+    if (!clean) {
+      setAuthError(
+        language === 'en'
+          ? 'Enter your registered email or phone number.'
+          : 'የተመዘገበ ኢሜይል ወይም ስልክ ያስገቡ።',
+      );
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      const data = await safeFetchJson<{ email?: string; devCode?: string }>(
+        `${base}/api/auth/forgot-password`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ identifier: clean }),
+        },
+      );
+      setResetEmail(data.email || clean);
+      setDevResetHint(data.devCode || null);
+      setResetStep('verify');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Could not send reset code.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const completeResetPassword = async () => {
+    setAuthError(null);
+    if (resetCode.trim().length !== 6 || resetNewPassword.length < 6) {
+      setAuthError(
+        language === 'en'
+          ? 'Enter the 6-digit code and a new password (6+ chars).'
+          : 'የ6 አሃዝ ኮድ እና አዲስ የይለፍ ቃል (6+) ያስገቡ።',
+      );
+      return;
+    }
+    setAuthSubmitting(true);
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      const data = await safeFetchJson<{ token: string; user: AuthUser }>(
+        `${base}/api/auth/reset-password`,
+        {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({
+            email: resetEmail,
+            code: resetCode.trim(),
+            newPassword: resetNewPassword,
+          }),
+        },
+      );
+      setAuthToken(data.token);
+      setCurrentUser(data.user);
+      setCustomerName(data.user.name);
+      if (data.user.phone) setCustomerPhone(data.user.phone);
+      setResetStep(null);
+      setResetCode('');
+      setResetNewPassword('');
+      setDevResetHint(null);
+      setShowAuthModal(false);
+      if (data.user.role === 'owner' || data.user.role === 'merchant') {
+        void loadOwnerDirectory(data.token);
+        setShowStaff(true);
+      }
+      Alert.alert(
+        language === 'en' ? 'Password updated' : 'የይለፍ ቃል ተቀይሯል',
+        language === 'en' ? 'You are now signed in.' : 'አሁን ገብተዋል።',
+      );
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Failed to reset password.');
+    } finally {
+      setAuthSubmitting(false);
+    }
+  };
+
+  const markNotificationsRead = async (id?: string) => {
+    setNotifications((prev) => {
+      const next = prev.map((n) => (!id || n.id === id ? { ...n, isRead: true } : n));
+      setUnreadNotificationCount(next.filter((n) => !n.isRead).length);
+      return next;
+    });
+    if (authToken) {
+      try {
+        const base = apiBaseUrl.replace(/\/+$/, '');
+        await proxyFetch(`${base}/api/notifications/read`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify(id ? { id } : {}),
+        });
+      } catch {
+        // ignore offline
+      }
+    }
+  };
+
   const handleLogout = () => {
     if (authToken) {
       const base = apiBaseUrl.replace(/\/+$/, '');
@@ -3233,6 +3712,8 @@ export default function App() {
     }
     setCurrentUser(null);
     setAuthToken(null);
+    setNotifications([]);
+    setUnreadNotificationCount(0);
     setShowStaff(false);
   };
 
@@ -3327,15 +3808,20 @@ export default function App() {
           : item,
       ),
     );
-    try {
-      const base = apiBaseUrl.replace(/\/+$/, '');
-      await proxyFetch(`${base}/api/waitlist/notify-batch`, {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids }),
-      });
-    } catch {
-      // Saved locally
+    if (authToken && isStaffUser) {
+      try {
+        const base = apiBaseUrl.replace(/\/+$/, '');
+        await proxyFetch(`${base}/api/waitlist/notify-batch`, {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ ids }),
+        });
+      } catch {
+        // Saved locally
+      }
     }
   };
 
@@ -3343,25 +3829,35 @@ export default function App() {
     setWaitlistEntries((prev) =>
       prev.map((item) => (item.id === id ? { ...item, dismissedAlert: true } : item)),
     );
-    try {
-      const base = apiBaseUrl.replace(/\/+$/, '');
-      await proxyFetch(`${base}/api/waitlist/${id}`, {
-        method: 'PATCH',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ dismissedAlert: true }),
-      });
-    } catch {
-      // ignore offline
+    if (authToken && isStaffUser) {
+      try {
+        const base = apiBaseUrl.replace(/\/+$/, '');
+        await proxyFetch(`${base}/api/waitlist/${id}`, {
+          method: 'PATCH',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ dismissedAlert: true }),
+        });
+      } catch {
+        // ignore offline
+      }
     }
   };
 
   const removeWaitlistEntry = async (id: string) => {
     setWaitlistEntries((prev) => prev.filter((item) => item.id !== id));
-    try {
-      const base = apiBaseUrl.replace(/\/+$/, '');
-      await proxyFetch(`${base}/api/waitlist/${id}`, { method: 'DELETE' });
-    } catch {
-      // ignore offline
+    if (authToken && isStaffUser) {
+      try {
+        const base = apiBaseUrl.replace(/\/+$/, '');
+        await proxyFetch(`${base}/api/waitlist/${id}`, {
+          method: 'DELETE',
+          headers: { Authorization: `Bearer ${authToken}` },
+        });
+      } catch {
+        // ignore offline
+      }
     }
   };
 
@@ -3438,7 +3934,7 @@ export default function App() {
     setAdminFeedback(null);
     try {
       const base = apiBaseUrl.replace(/\/+$/, '');
-      const data = await safeFetchJson<{ user: AuthUser }>(`${base}/api/admin/staff`, {
+      const data = await safeFetchJson<{ staff: AuthUser }>(`${base}/api/admin/staff`, {
         method: 'POST',
         headers: {
           'Content-Type': 'application/json',
@@ -3447,18 +3943,16 @@ export default function App() {
         body: JSON.stringify({
           name: newStaffName.trim(),
           identifier: newStaffIdentifier.trim(),
-          phone: newStaffPhone.trim() || newStaffIdentifier.trim(),
-          password: newStaffPassword,
-          role: newStaffRole,
+          pin: newStaffPassword,
           assignedBranch: newStaffBranch,
         }),
       });
-      setStaffAccounts((prev) => [data.user, ...prev]);
+      setStaffAccounts((prev) => [data.staff, ...prev.filter((u) => u.id !== data.staff.id)]);
       setNewStaffName('');
       setNewStaffIdentifier('');
       setNewStaffPhone('');
       setNewStaffPassword('');
-      setAdminFeedback(`Added ${data.user.name} (${data.user.role})`);
+      setAdminFeedback(`Added ${data.staff.name} (${data.staff.assignedBranch})`);
     } catch (err) {
       setAdminFeedback(err instanceof Error ? err.message : 'Failed to create staff account.');
     }
@@ -3482,12 +3976,19 @@ export default function App() {
           body: JSON.stringify({ branches }),
         },
       );
-      if (data.branches) setBranches(data.branches);
+      if (data.branches) setBranches(normalizeBranchMap(data.branches));
       setAdminFeedback(language === 'en' ? 'Branch directory saved & published!' : 'የሱቅ አድራሻዎች ተዘምነዋል!');
     } catch (err) {
       setAdminFeedback(err instanceof Error ? err.message : 'Failed to save branch directory.');
     }
   };
+
+  useEffect(() => {
+    const active = getActivePaymentMethods(branches.Women, language);
+    if (!active.some((m) => m.id === paymentMethod)) {
+      setPaymentMethod('cod');
+    }
+  }, [branches, language, paymentMethod]);
 
   const sizeOptions = (product: Product): string[] => {
     if (product.variants?.length) {
@@ -3583,7 +4084,7 @@ export default function App() {
   const shareProduct = async (product: Product) => {
     try {
       await Share.share({
-        message: `${product.name} (${product.nameAm}) · ETB ${product.price.toLocaleString('en-US')} at Belika Online Store · Bole, Addis Ababa`,
+        message: `${product.name} (${product.nameAm}) · ETB ${product.price.toLocaleString('en-US')} at Belika Online Store · Megenagna, Addis Ababa`,
       });
     } catch {
       // ignore cancelled share
@@ -3624,11 +4125,41 @@ export default function App() {
     Alert.alert(language === 'en' ? 'Review posted' : 'ግምገማዎ ተቀምጧል');
   };
 
+  const syncProductsToServer = (nextProducts: Product[]) => {
+    if (!authToken || !isStaffUser) return;
+    const base = apiBaseUrl.replace(/\/+$/, '');
+    void proxyFetch(`${base}/api/admin/products`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ products: nextProducts }),
+    }).catch(() => {});
+  };
+
   const saveEditedProduct = () => {
     if (!editingProduct) return;
-    setProducts((prev) => prev.map((p) => (p.id === editingProduct.id ? editingProduct : p)));
+    setProducts((prev) => {
+      const next = prev.map((p) => (p.id === editingProduct.id ? editingProduct : p));
+      syncProductsToServer(next);
+      return next;
+    });
     setEditingProduct(null);
     Alert.alert(language === 'en' ? 'Product updated' : 'ምርቱ ተሻሽሏል');
+  };
+
+  const syncPromosToServer = (nextPromos: PromoCode[]) => {
+    if (!authToken || !isStaffUser) return;
+    const base = apiBaseUrl.replace(/\/+$/, '');
+    void proxyFetch(`${base}/api/admin/promos`, {
+      method: 'PUT',
+      headers: {
+        'Content-Type': 'application/json',
+        Authorization: `Bearer ${authToken}`,
+      },
+      body: JSON.stringify({ promos: nextPromos }),
+    }).catch(() => {});
   };
 
   const createPromoCode = () => {
@@ -3648,7 +4179,11 @@ export default function App() {
       labelAm: newPromoType === 'percent' ? `${val}% ቅናሽ` : `${val} ብር ቅናሽ`,
       active: true,
     };
-    setPromos((prev) => [created, ...prev.filter((p) => p.code !== clean)]);
+    setPromos((prev) => {
+      const next = [created, ...prev.filter((p) => p.code !== clean)];
+      syncPromosToServer(next);
+      return next;
+    });
     setNewPromoCode('');
     setNewPromoValue('');
     setNewPromoMin('');
@@ -3732,8 +4267,8 @@ export default function App() {
       Alert.alert(t.outOfStock);
       return;
     }
-    setProducts((current) =>
-      current.map((item) =>
+    setProducts((current) => {
+      const next = current.map((item) =>
         item.id !== productId
           ? item
           : {
@@ -3744,8 +4279,10 @@ export default function App() {
                   : entry,
               ),
             },
-      ),
-    );
+      );
+      syncProductsToServer(next);
+      return next;
+    });
     setMovements((current) =>
       [
         {
@@ -3774,8 +4311,8 @@ export default function App() {
     }
     const stockNum = Math.max(0, parseInt(input?.stock || '1', 10) || 0);
 
-    setProducts((prev) =>
-      prev.map((prod) => {
+    setProducts((prev) => {
+      const next = prev.map((prod) => {
         if (prod.id !== productId) return prod;
         const existingVariants = prod.variants || [];
         const existingIndex = existingVariants.findIndex(
@@ -3812,8 +4349,10 @@ export default function App() {
           variants: nextVariants,
           colorSwatches: updatedSwatches,
         };
-      }),
-    );
+      });
+      syncProductsToServer(next);
+      return next;
+    });
 
     setAddExpoColorInputs((prev) => ({
       ...prev,
@@ -3838,16 +4377,18 @@ export default function App() {
           text: language === 'en' ? 'Remove' : 'አጥፋ',
           style: 'destructive',
           onPress: () =>
-            setProducts((prev) =>
-              prev.map((prod) =>
+            setProducts((prev) => {
+              const next = prev.map((prod) =>
                 prod.id !== productId
                   ? prod
                   : {
                       ...prod,
                       variants: (prod.variants || []).filter((v) => v.id !== variantId),
                     },
-              ),
-            ),
+              );
+              syncProductsToServer(next);
+              return next;
+            }),
         },
       ],
     );
@@ -3865,8 +4406,8 @@ export default function App() {
     const color = newExpoSizeColor.trim() || 'Standard';
     const stock = Math.max(0, parseInt(newExpoSizeStock || '1', 10) || 0);
 
-    setProducts((prev) =>
-      prev.map((prod) => {
+    setProducts((prev) => {
+      const next = prev.map((prod) => {
         if (prod.id !== productId) return prod;
         const newVariant: ProductVariant = {
           id: `${prod.id}-${size.toLowerCase().replace(/\s+/g, '-')}-${color.toLowerCase().replace(/\s+/g, '-')}-${Date.now()}`,
@@ -3887,8 +4428,10 @@ export default function App() {
           variants: [...(prod.variants || []), newVariant],
           colorSwatches: updatedSwatches,
         };
-      }),
-    );
+      });
+      syncProductsToServer(next);
+      return next;
+    });
 
     setExpandedExpoSizes((prev) => ({
       ...prev,
@@ -3912,7 +4455,11 @@ export default function App() {
           text: language === 'en' ? 'Delete' : 'አጥፋ',
           style: 'destructive',
           onPress: () =>
-            setProducts((current) => current.filter((item) => item.id !== product.id)),
+            setProducts((current) => {
+              const next = current.filter((item) => item.id !== product.id);
+              syncProductsToServer(next);
+              return next;
+            }),
         },
       ],
     );
@@ -4014,7 +4561,11 @@ export default function App() {
         ? telegramCandidates.find((item) => item.id === draftSourceId)?.postedAt
         : undefined,
     };
-    setProducts((current) => [product, ...current]);
+    setProducts((current) => {
+      const next = [product, ...current];
+      syncProductsToServer(next);
+      return next;
+    });
     if (draftSourceId) updateTelegramCandidate(draftSourceId, 'drafted');
     setDraftSourceId(null);
     setUploadedPhotoUris([]);
@@ -4063,8 +4614,173 @@ export default function App() {
     Alert.alert('Category added', created.name);
   };
 
-  const requestOrder = () => {
-    if (!cartItems.length) return;
+  const launchChapaCheckout = async () => {
+    if (!authToken || !currentUser || currentUser.id.startsWith('local-')) {
+      setPaymentVerifyFeedback({
+        status: 'error',
+        message: language === 'en' ? 'Sign in first to pay via Chapa.' : 'መጀመሪያ ይግቡ።',
+      });
+      return;
+    }
+    setChapaInitializing(true);
+    setPaymentVerifyFeedback(null);
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      const data = await safeFetchJson<{ checkoutUrl: string; txRef: string }>(
+        `${base}/api/payments/chapa/initialize`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({
+            amount: orderTotal,
+            customerName: customerName.trim() || currentUser.name,
+            customerEmail: currentUser.email,
+            customerPhone: customerPhone.trim() || currentUser.phone,
+          }),
+        },
+      );
+      setPaymentReference(data.txRef);
+      setPaymentVerifyFeedback({
+        status: 'pending',
+        message:
+          language === 'en'
+            ? `Ref ${data.txRef} created. Complete payment in browser, then tap Check Reference.`
+            : `ማረጋገጫ ${data.txRef} ተፈጥሯል። ክፍያውን ከጨረሱ በኋላ "ቁጥር አረጋግጥ" ይጫኑ።`,
+      });
+      await openExternalUrl(data.checkoutUrl, 'Chapa Checkout');
+    } catch (err) {
+      setPaymentVerifyFeedback({
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Could not launch Chapa checkout.',
+      });
+    } finally {
+      setChapaInitializing(false);
+    }
+  };
+
+  const verifyExpoPaymentReference = async () => {
+    if (!authToken || !currentUser || currentUser.id.startsWith('local-')) {
+      setPaymentVerifyFeedback({
+        status: 'error',
+        message: language === 'en' ? 'Sign in first to verify transfer reference.' : 'መጀመሪያ ይግቡ።',
+      });
+      return;
+    }
+    const cleanRef = paymentReference.trim();
+    if (cleanRef.length < 6) {
+      setPaymentVerifyFeedback({
+        status: 'error',
+        message: language === 'en' ? 'Enter a 6+ character transfer reference ID.' : 'ቢያንስ 6 ፊደል/ቁጥር ማረጋገጫ ያስገቡ።',
+      });
+      return;
+    }
+    setPaymentVerifyChecking(true);
+    setPaymentVerifyFeedback(null);
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      const data = await safeFetchJson<{
+        verified?: boolean;
+        status?: string;
+        message?: string;
+        error?: string;
+      }>(`${base}/api/payments/verify`, {
+        method: 'POST',
+        headers: {
+          'Content-Type': 'application/json',
+          Authorization: `Bearer ${authToken}`,
+        },
+        body: JSON.stringify({
+          paymentMethod,
+          paymentReference: cleanRef,
+          expectedAmount: orderTotal,
+        }),
+      });
+      if (data.verified) {
+        setPaymentVerifyFeedback({
+          status: 'verified',
+          message: data.message || 'Verified via Chapa gateway.',
+        });
+      } else {
+        setPaymentVerifyFeedback({
+          status: 'pending',
+          message:
+            data.message ||
+            'Reference is valid and unused. Staff will confirm receipt in Belika store account.',
+        });
+      }
+    } catch (err) {
+      setPaymentVerifyFeedback({
+        status: 'error',
+        message: err instanceof Error ? err.message : 'Verification failed.',
+      });
+    } finally {
+      setPaymentVerifyChecking(false);
+    }
+  };
+
+  const cancelCustomerOrder = async (orderId: string) => {
+    const target = orders.find((o) => o.id === orderId);
+    if (!target) return;
+    Alert.alert(
+      language === 'en' ? 'Cancel Order?' : 'ትዕዛዙን ይሰርዙ?',
+      language === 'en'
+        ? `Cancel order ${orderId}?`
+        : `ትዕዛዝ ${orderId}ን መሰረዝ ይፈልጋሉ?`,
+      [
+        { text: language === 'en' ? 'Keep Order' : 'ተወው', style: 'cancel' },
+        {
+          text: language === 'en' ? 'Yes, Cancel' : 'አዎ፣ ሰርዝ',
+          style: 'destructive',
+          onPress: async () => {
+            if (authToken && !currentUser?.id.startsWith('local-')) {
+              try {
+                const base = apiBaseUrl.replace(/\/+$/, '');
+                const data = await safeFetchJson<{ order: StoreOrder; products?: Product[] }>(
+                  `${base}/api/orders/${encodeURIComponent(orderId)}/cancel`,
+                  {
+                    method: 'POST',
+                    headers: {
+                      'Content-Type': 'application/json',
+                      Authorization: `Bearer ${authToken}`,
+                    },
+                    body: JSON.stringify({ reason: 'Customer cancelled via mobile app' }),
+                  },
+                );
+                if (Array.isArray(data.products) && data.products.length > 0) {
+                  setProducts(
+                    data.products.map((item) => {
+                      const defaultMatch = DEFAULT_PRODUCTS.find((d) => d.id === item.id);
+                      return {
+                        ...defaultMatch,
+                        ...item,
+                        category: item.category || defaultMatch?.category || 'Dresses & Kemis',
+                        images: item.images?.length ? item.images : defaultMatch?.images,
+                        variants: item.variants?.length ? item.variants : defaultMatch?.variants,
+                      };
+                    }),
+                  );
+                }
+                setOrders((curr) => curr.map((o) => (o.id === orderId ? data.order : o)));
+                setTrackingOrder((curr) => (curr?.id === orderId ? data.order : curr));
+                Alert.alert(
+                  language === 'en' ? 'Order Cancelled' : 'ትዕዛዝ ተሰርዟል',
+                  `Order ${orderId} cancelled.`,
+                );
+              } catch (err) {
+                Alert.alert('Cancel Error', err instanceof Error ? err.message : 'Failed to cancel order.');
+              }
+            }
+          },
+        },
+      ],
+    );
+  };
+
+  const requestOrder = async () => {
+    if (!cartItems.length || submittingOrder) return;
     if (!currentUser) {
       setAuthMode('signup');
       setAuthError(
@@ -4085,8 +4801,10 @@ export default function App() {
       Alert.alert(t.deliveryAddressRequired);
       return;
     }
+
+    const idempotencyKey = `expo-ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
     const fee = effectiveDeliveryFee;
-    const order: StoreOrder = {
+    const localFallbackOrder: StoreOrder = {
       id: `BL-${Date.now().toString().slice(-6)}`,
       userId: currentUser.id,
       customerName: customerName.trim(),
@@ -4099,6 +4817,7 @@ export default function App() {
       paymentMethod,
       paymentReference: paymentMethod !== 'cod' ? paymentReference.trim() || undefined : undefined,
       paymentProofImage: paymentMethod !== 'cod' ? paymentProofImage : undefined,
+      paymentStatus: paymentMethod === 'cod' ? 'cod' : 'pending_merchant_review',
       promoCode: promoDiscountAmount > 0 ? appliedPromoCode || undefined : undefined,
       discountAmount: promoDiscountAmount > 0 ? promoDiscountAmount : undefined,
       deliveryAddress: fulfillment === 'delivery' ? deliveryAddress.trim() : undefined,
@@ -4116,31 +4835,145 @@ export default function App() {
       status: 'requested',
       createdAt: new Date().toISOString(),
     };
-    setCustomerProfile({
-      name: customerName.trim(),
-      phone: customerPhone.trim(),
-      email: currentUser.email,
-      preferredCity: resolvedCity,
-      preferredSubcity: deliverySubcity,
-      preferredAddress: fulfillment === 'delivery' ? deliveryAddress.trim() : customerProfile?.preferredAddress,
-      preferredLandmark: fulfillment === 'delivery' ? deliveryLandmark.trim() : customerProfile?.preferredLandmark,
-      preferredZone: fulfillment === 'delivery' ? deliveryZone : customerProfile?.preferredZone,
-    });
-    setOrders((current) => [order, ...current]);
-    setCartItems([]);
-    setAppliedPromoCode(null);
-    setPromoInput('');
-    setPromoFeedback(null);
-    setPaymentReference('');
-    setPaymentProofImage(undefined);
-    setShowOrderRequest(false);
-    setTrackingOrder(order);
-    setActiveTab('cart');
+
+    let finalOrder = localFallbackOrder;
+    setSubmittingOrder(true);
+    try {
+      if (authToken && !currentUser.id.startsWith('local-')) {
+        try {
+          const base = apiBaseUrl.replace(/\/+$/, '');
+          const res = await safeFetchJson<{ order: StoreOrder }>(`${base}/api/orders`, {
+            method: 'POST',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+              'Idempotency-Key': idempotencyKey,
+            },
+            body: JSON.stringify({
+              idempotencyKey,
+              customerName: localFallbackOrder.customerName,
+              customerPhone: localFallbackOrder.customerPhone,
+              customerEmail: localFallbackOrder.customerEmail,
+              fulfillment: localFallbackOrder.fulfillment,
+              deliveryProvider: localFallbackOrder.deliveryProvider,
+              deliveryCity: localFallbackOrder.deliveryCity,
+              deliverySubcity: localFallbackOrder.deliverySubcity,
+              paymentMethod: localFallbackOrder.paymentMethod,
+              paymentReference: localFallbackOrder.paymentReference,
+              paymentProofImage: localFallbackOrder.paymentProofImage,
+              promoCode: appliedPromoCode || undefined,
+              deliveryAddress: localFallbackOrder.deliveryAddress,
+              deliveryLandmark: localFallbackOrder.deliveryLandmark,
+              deliveryCoords: localFallbackOrder.deliveryCoords,
+              deliveryZone: localFallbackOrder.deliveryZone,
+              deliveryDistanceKm: localFallbackOrder.deliveryDistanceKm,
+              items: localFallbackOrder.items,
+            }),
+          });
+          finalOrder = res.order;
+        } catch (err) {
+          Alert.alert(
+            language === 'en' ? 'Order Error' : 'የትዕዛዝ ስህተት',
+            err instanceof Error ? err.message : 'Could not submit order to server.',
+          );
+          return;
+        }
+      }
+
+      setCustomerProfile({
+        name: customerName.trim(),
+        phone: customerPhone.trim(),
+        email: currentUser.email,
+        preferredCity: resolvedCity,
+        preferredSubcity: deliverySubcity,
+        preferredAddress: fulfillment === 'delivery' ? deliveryAddress.trim() : customerProfile?.preferredAddress,
+        preferredLandmark: fulfillment === 'delivery' ? deliveryLandmark.trim() : customerProfile?.preferredLandmark,
+        preferredZone: fulfillment === 'delivery' ? deliveryZone : customerProfile?.preferredZone,
+      });
+      setOrders((current) => [finalOrder, ...current.filter((o) => o.id !== finalOrder.id)]);
+      setCartItems([]);
+      setAppliedPromoCode(null);
+      setPromoInput('');
+      setPromoFeedback(null);
+      setPaymentReference('');
+      setPaymentProofImage(undefined);
+      setPaymentVerifyFeedback(null);
+      setShowOrderRequest(false);
+      setTrackingOrder(finalOrder);
+      setActiveTab('cart');
+    } finally {
+      setSubmittingOrder(false);
+    }
   };
 
-  const updateOrderStatus = (orderId: string, nextStatus: OrderStatus) => {
+  const verifyOrderPayment = async (orderId: string, decision: 'verified' | 'rejected') => {
+    if (!authToken || !isStaffUser) return;
+    try {
+      const base = apiBaseUrl.replace(/\/+$/, '');
+      const data = await safeFetchJson<{ order: StoreOrder }>(
+        `${base}/api/orders/${encodeURIComponent(orderId)}/payment-decision`,
+        {
+          method: 'POST',
+          headers: {
+            'Content-Type': 'application/json',
+            Authorization: `Bearer ${authToken}`,
+          },
+          body: JSON.stringify({ decision }),
+        },
+      );
+      setOrders((current) =>
+        current.map((item) => (item.id === orderId ? data.order : item)),
+      );
+      Alert.alert(
+        decision === 'verified' ? 'Payment Confirmed' : 'Payment Rejected',
+        `Order ${orderId} updated.`,
+      );
+    } catch (err) {
+      Alert.alert('Payment Update Failed', err instanceof Error ? err.message : 'Server error.');
+    }
+  };
+
+  const updateOrderStatus = async (orderId: string, nextStatus: OrderStatus) => {
     const order = orders.find((item) => item.id === orderId);
     if (!order) return;
+
+    if (authToken && isStaffUser) {
+      try {
+        const base = apiBaseUrl.replace(/\/+$/, '');
+        const data = await safeFetchJson<{ order: StoreOrder; products?: Product[] }>(
+          `${base}/api/orders/${encodeURIComponent(orderId)}/status`,
+          {
+            method: 'PATCH',
+            headers: {
+              'Content-Type': 'application/json',
+              Authorization: `Bearer ${authToken}`,
+            },
+            body: JSON.stringify({ status: nextStatus }),
+          },
+        );
+        if (Array.isArray(data.products) && data.products.length > 0) {
+          setProducts(
+            data.products.map((item) => {
+              const defaultMatch = DEFAULT_PRODUCTS.find((d) => d.id === item.id);
+              return {
+                ...defaultMatch,
+                ...item,
+                category: item.category || defaultMatch?.category || 'Dresses & Kemis',
+                images: item.images?.length ? item.images : defaultMatch?.images,
+                variants: item.variants?.length ? item.variants : defaultMatch?.variants,
+              };
+            }),
+          );
+        }
+        setOrders((current) =>
+          current.map((item) => (item.id === orderId ? data.order : item)),
+        );
+      } catch (err) {
+        Alert.alert('Status Update Failed', err instanceof Error ? err.message : 'Could not update order status.');
+      }
+      return;
+    }
+
     if (nextStatus === 'confirmed' && order.status === 'requested') {
       const enoughStock = order.items.every((line) => {
         const product = products.find((item) => item.id === line.productId);
@@ -4780,10 +5613,14 @@ export default function App() {
                       <Text style={styles.serviceTitle}>
                         {language === 'en' ? '7-Day Exchange' : 'የ7 ቀን መቀየሪያ'}
                       </Text>
-                      <Text style={styles.serviceSub}>Bole · Olympia · Meg.</Text>
+                      <Text style={styles.serviceSub}>Megenagna · Genet 2F</Text>
                     </View>
                     <View style={styles.serviceCell}>
-                      <Text style={styles.serviceTitle}>Telebirr · CBE · COD</Text>
+                      <Text style={styles.serviceTitle}>
+                        {getActivePaymentMethods(branches.Women, language)
+                          .map((m) => m.shortLabel)
+                          .join(' · ')}
+                      </Text>
                       <Text style={styles.serviceSub}>
                         {language === 'en' ? 'Pay your preferred way' : 'በመረጡት መንገድ ይክፈሉ'}
                       </Text>
@@ -4827,12 +5664,14 @@ export default function App() {
                   >
                     <Text style={styles.branchActionText}>✈️ Telegram</Text>
                   </TouchableOpacity>
-                  <TouchableOpacity
-                    style={styles.branchActionBtn}
-                    onPress={() => void openExternalUrl(activeBranchInfo.tiktokUrl, 'TikTok')}
-                  >
-                    <Text style={styles.branchActionText}>🎵 TikTok</Text>
-                  </TouchableOpacity>
+                  {Boolean(activeBranchInfo.tiktokUrl?.trim()) && (
+                    <TouchableOpacity
+                      style={styles.branchActionBtn}
+                      onPress={() => void openExternalUrl(activeBranchInfo.tiktokUrl, 'TikTok')}
+                    >
+                      <Text style={styles.branchActionText}>🎵 TikTok</Text>
+                    </TouchableOpacity>
+                  )}
                   <TouchableOpacity
                     style={styles.branchActionBtn}
                     onPress={() => void openExternalUrl(INSTAGRAM_URL, 'Instagram')}
@@ -5375,20 +6214,21 @@ export default function App() {
             {(() => {
               const footDept: BranchDepartment = department === 'All' ? 'Women' : department;
               const footBranch = branches[footDept];
-              const tiktokHandle =
-                footDept === 'Men'
-                  ? '@belika.man'
-                  : footDept === 'Kids'
-                    ? '@belika.kids'
-                    : '@belika.women';
+              const tiktokRaw = footBranch.tiktokUrl?.trim() ?? '';
+              const tiktokHandle = tiktokRaw.includes('@')
+                ? `@${tiktokRaw.split('@').pop()?.replace(/\/.*$/, '') ?? ''}`
+                : tiktokRaw;
+              const activeFooterPayments = getActivePaymentMethods(branches.Women, language)
+                .map((m) => m.label)
+                .join(' · ');
               return (
                 <View style={styles.footerCard}>
                   <Text style={styles.footerTitle}>BELIKA ONLINE STORE</Text>
                   <Text style={styles.footerCopy}>
-                    Bole Medhanialem, Addis Ababa, Ethiopia · Mon–Sat 9:00 AM – 8:00 PM
+                    {footBranch.address}, Addis Ababa, Ethiopia · {footBranch.hours}
                   </Text>
                   <Text style={styles.footerSub}>
-                    7-day size exchange · Telebirr, CBE Birr & Cash on Delivery
+                    7-day size exchange · {activeFooterPayments}
                   </Text>
 
                   <View style={[styles.footerChipsRow, { marginBottom: 14 }]}>
@@ -5449,21 +6289,23 @@ export default function App() {
                     <Text style={styles.footerSocialArrow}>↗</Text>
                   </TouchableOpacity>
 
-                  <TouchableOpacity
-                    style={styles.footerSocialCard}
-                    onPress={() => void openExternalUrl(footBranch.tiktokUrl, 'TikTok')}
-                  >
-                    <View style={styles.footerSocialLeft}>
-                      <View style={styles.footerSocialIconBox}>
-                        <Text style={{ color: COLORS.white, fontSize: 13 }}>🎵</Text>
+                  {Boolean(tiktokRaw) && (
+                    <TouchableOpacity
+                      style={styles.footerSocialCard}
+                      onPress={() => void openExternalUrl(footBranch.tiktokUrl, 'TikTok')}
+                    >
+                      <View style={styles.footerSocialLeft}>
+                        <View style={styles.footerSocialIconBox}>
+                          <Text style={{ color: COLORS.white, fontSize: 13 }}>🎵</Text>
+                        </View>
+                        <View style={{ flex: 1 }}>
+                          <Text style={styles.footerSocialTitle}>TikTok</Text>
+                          <Text style={styles.footerSocialSub}>{tiktokHandle}</Text>
+                        </View>
                       </View>
-                      <View style={{ flex: 1 }}>
-                        <Text style={styles.footerSocialTitle}>TikTok</Text>
-                        <Text style={styles.footerSocialSub}>{tiktokHandle}</Text>
-                      </View>
-                    </View>
-                    <Text style={styles.footerSocialArrow}>↗</Text>
-                  </TouchableOpacity>
+                      <Text style={styles.footerSocialArrow}>↗</Text>
+                    </TouchableOpacity>
+                  )}
 
                   <TouchableOpacity
                     style={styles.footerSocialCard}
@@ -5554,9 +6396,11 @@ export default function App() {
                       <TouchableOpacity onPress={() => void openExternalUrl(footBranch.telegramChannel, 'Telegram')}>
                         <Text style={styles.footerBottomLink}>Telegram</Text>
                       </TouchableOpacity>
-                      <TouchableOpacity onPress={() => void openExternalUrl(footBranch.tiktokUrl, 'TikTok')}>
-                        <Text style={styles.footerBottomLink}>TikTok</Text>
-                      </TouchableOpacity>
+                      {Boolean(tiktokRaw) && (
+                        <TouchableOpacity onPress={() => void openExternalUrl(footBranch.tiktokUrl, 'TikTok')}>
+                          <Text style={styles.footerBottomLink}>TikTok</Text>
+                        </TouchableOpacity>
+                      )}
                       <TouchableOpacity onPress={() => void openExternalUrl(INSTAGRAM_URL, 'Instagram')}>
                         <Text style={styles.footerBottomLink}>Instagram</Text>
                       </TouchableOpacity>
@@ -5613,7 +6457,7 @@ export default function App() {
                         </Text>
                         <Text style={styles.staffMeta}>
                           ETB {ord.total.toLocaleString('en-US')} ·{' '}
-                          {ord.paymentMethod ? `${ord.paymentMethod.toUpperCase()} · ` : ''}
+                          {ord.paymentMethod ? `${formatPaymentMethodLabel(ord.paymentMethod, language)} · ` : ''}
                           {ord.fulfillment === 'pickup' ? t.pickup : ord.deliveryAddress}
                         </Text>
                       </TouchableOpacity>
@@ -5951,10 +6795,18 @@ export default function App() {
             onPress={() => {
               setShowCategoryDrawer(false);
               setAuthError(null);
+              setResetStep(null);
               setShowAuthModal(true);
             }}
           >
-            <BoutiqueUserIcon color={currentUser ? COLORS.ink : COLORS.subtle} />
+            <View style={{ position: 'relative' }}>
+              <BoutiqueUserIcon color={currentUser ? COLORS.ink : COLORS.subtle} />
+              {unreadNotificationCount > 0 && (
+                <View style={styles.tabBadge}>
+                  <Text style={styles.tabBadgeText}>{unreadNotificationCount}</Text>
+                </View>
+              )}
+            </View>
             <Text
               style={[styles.bottomTabLabel, currentUser ? styles.bottomTabActiveText : null]}
               numberOfLines={1}
@@ -6528,39 +7380,59 @@ export default function App() {
         {/* AI Camera Visual Search Modal */}
         <Modal
           visible={showCameraModal}
+          transparent
           animationType="slide"
           onRequestClose={() => setShowCameraModal(false)}
         >
-          <View style={styles.modalSafe}>
-            <View style={styles.detailHeader}>
-              <TouchableOpacity onPress={() => setShowCameraModal(false)} style={styles.backButton}>
-                <Text style={styles.backText}>‹</Text>
-              </TouchableOpacity>
-              <Text style={styles.detailHeaderTitle}>
-                {language === 'en' ? 'AI Camera & Color Search' : 'የAI ካሜራ ፍለጋ'}
-              </Text>
-              <View style={styles.backButton} />
-            </View>
-
-            <ScrollView contentContainerStyle={styles.detailContent}>
-              <View style={styles.staffActions}>
+          <View style={styles.sheetOverlay}>
+            <View style={styles.cameraSheetCard}>
+              <View style={styles.cameraSheetHeader}>
+                <View style={styles.cameraSheetHeaderLeft}>
+                  <View style={styles.cameraBadgeIcon}>
+                    <Text style={styles.cameraBadgeIconText}>📷</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cameraSheetTitle}>
+                      {language === 'en' ? 'AI Camera & Visual Search' : 'የAI ካሜራ እና ፎቶ ፍለጋ'}
+                    </Text>
+                    <Text style={styles.cameraSheetSubtitle}>
+                      {language === 'en'
+                        ? 'Snap or upload an outfit to detect clothing type, fabric colors, and shop matches'
+                        : 'ማንኛውንም ልብስ ፎቶ ያንሱ ወይም ይጫኑ፤ ቀለሙን እና ተመሳሳይ እቃዎችን ያግኙ'}
+                    </Text>
+                  </View>
+                </View>
                 <TouchableOpacity
-                  style={styles.primarySmallButton}
-                  onPress={() => void pickImageForVisualSearch('camera')}
+                  onPress={() => setShowCameraModal(false)}
+                  style={styles.sheetCloseButton}
                 >
-                  <Text style={styles.primarySmallButtonText}>
-                    📷 {language === 'en' ? 'Take Outfit Photo' : 'በካሜራ አንሳ'}
-                  </Text>
-                </TouchableOpacity>
-                <TouchableOpacity
-                  style={styles.secondarySmallButton}
-                  onPress={() => void pickImageForVisualSearch('gallery')}
-                >
-                  <Text style={styles.secondarySmallButtonText}>
-                    🖼️ {language === 'en' ? 'Choose Photo' : 'ከጋለሪ ምረጥ'}
-                  </Text>
+                  <Text style={styles.sheetCloseText}>×</Text>
                 </TouchableOpacity>
               </View>
+
+              <ScrollView
+                style={{ maxHeight: Dimensions.get('window').height * 0.72 }}
+                contentContainerStyle={{ padding: 16 }}
+                keyboardShouldPersistTaps="handled"
+              >
+                <View style={styles.cameraSheetActionRow}>
+                  <TouchableOpacity
+                    style={styles.cameraPrimaryBtn}
+                    onPress={() => void pickImageForVisualSearch('camera')}
+                  >
+                    <Text style={styles.cameraPrimaryBtnText}>
+                      📷 {language === 'en' ? 'Open Live Camera' : 'ቀጥታ ካሜራ ክፈት'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    style={styles.cameraSecondaryBtn}
+                    onPress={() => void pickImageForVisualSearch('gallery')}
+                  >
+                    <Text style={styles.cameraSecondaryBtnText}>
+                      📤 {language === 'en' ? 'Upload Clothing Photo' : 'የልብስ ፎቶ ይጫኑ'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
 
               {visualPreviewUri && (
                 <Image
@@ -6652,6 +7524,7 @@ export default function App() {
                 </View>
               )}
             </ScrollView>
+            </View>
           </View>
         </Modal>
 
@@ -7035,7 +7908,7 @@ export default function App() {
                         {selectedProduct.careInstructions ? (
                           <Text style={styles.detailNote}>🧼 {selectedProduct.careInstructions}</Text>
                         ) : null}
-                        <Text style={styles.detailNote}>✓ 7-day Bole Boutique size exchange</Text>
+                        <Text style={styles.detailNote}>✓ 7-day Megenagna Boutique size exchange</Text>
                       </View>
                     )}
 
@@ -7476,7 +8349,7 @@ export default function App() {
                   />
                   <Text style={styles.deliveryNote}>
                     {deliveryDistanceKm
-                      ? `${deliveryDistanceKm} km from Bole · Est. fee: ETB ${estimatedDeliveryFee}. `
+                      ? `${deliveryDistanceKm} km from Megenagna · Est. fee: ETB ${estimatedDeliveryFee}. `
                       : ''}
                     {t.deliveryFeeNote}
                   </Text>
@@ -7487,13 +8360,7 @@ export default function App() {
                 {language === 'en' ? 'Payment Method' : 'የመክፈያ ዘዴ'}
               </Text>
               <View style={styles.sizeRow}>
-                {(
-                  [
-                    { id: 'cod', label: language === 'en' ? 'Cash on Delivery' : 'በጥሬ ገንዘብ' },
-                    { id: 'telebirr', label: 'Telebirr' },
-                    { id: 'cbe', label: 'CBE Birr' },
-                  ] as const
-                ).map((pm) => (
+                {getActivePaymentMethods(branches.Women, language, chapaConfigured).map((pm) => (
                   <TouchableOpacity
                     key={pm.id}
                     onPress={() => setPaymentMethod(pm.id)}
@@ -7511,18 +8378,44 @@ export default function App() {
                 ))}
               </View>
 
-              {paymentMethod !== 'cod' && (
-                <View style={styles.deliveryBox}>
-                  <Text style={styles.guidanceTitle}>
-                    {paymentMethod === 'telebirr'
-                      ? `Telebirr · ${branches.Women.telebirrAccount} (Belika)`
-                      : `CBE · ${branches.Women.cbeAccount} (Belika)`}
-                  </Text>
+              {paymentMethod !== 'cod' && (() => {
+                const chosenPm = getActivePaymentMethods(branches.Women, language, chapaConfigured).find(
+                  (m) => m.id === paymentMethod,
+                );
+                return (
+                  <View style={styles.deliveryBox}>
+                    <Text style={styles.guidanceTitle}>
+                      {chosenPm
+                        ? chosenPm.account
+                          ? `${chosenPm.label} · ${chosenPm.account} (Belika)`
+                          : chosenPm.label
+                        : formatPaymentMethodLabel(paymentMethod, language)}
+                    </Text>
+                  {paymentMethod === 'chapa' && (
+                    <TouchableOpacity
+                      style={[styles.primarySmallButton, { marginTop: 8, marginBottom: 4, backgroundColor: '#1F5E3B' }]}
+                      disabled={chapaInitializing}
+                      onPress={() => void launchChapaCheckout()}
+                    >
+                      <Text style={styles.primarySmallButtonText}>
+                        {chapaInitializing
+                          ? language === 'en'
+                            ? 'Opening Chapa...'
+                            : 'ቻፓ በመክፈት ላይ...'
+                          : language === 'en'
+                            ? 'Pay with Chapa (Telebirr / CBE / Cards)'
+                            : 'በቻፓ ይክፈሉ'}
+                      </Text>
+                    </TouchableOpacity>
+                  )}
                   <TextInput
                     value={paymentReference}
-                    onChangeText={setPaymentReference}
+                    onChangeText={(txt) => {
+                      setPaymentReference(txt);
+                      setPaymentVerifyFeedback(null);
+                    }}
                     placeholder={
-                      language === 'en' ? 'Transfer / Ref ID (optional)' : 'የክፍያ ማረጋገጫ ቁጥር'
+                      language === 'en' ? 'Transfer / Ref ID (6+ chars)' : 'የክፍያ ማረጋገጫ ቁጥር'
                     }
                     placeholderTextColor={COLORS.muted}
                     style={styles.formInput}
@@ -7539,8 +8432,23 @@ export default function App() {
                             ? 'Change Screenshot'
                             : 'ፎቶ ቀይር'
                           : language === 'en'
-                            ? 'Attach Payment Screenshot (Optional)'
-                            : 'የክፍያ ፎቶ አያይዝ (አማራጭ)'}
+                            ? 'Attach Screenshot'
+                            : 'ፎቶ አያይዝ'}
+                      </Text>
+                    </TouchableOpacity>
+                    <TouchableOpacity
+                      style={[styles.primarySmallButton, { flex: 1 }]}
+                      disabled={paymentVerifyChecking}
+                      onPress={() => void verifyExpoPaymentReference()}
+                    >
+                      <Text style={styles.primarySmallButtonText}>
+                        {paymentVerifyChecking
+                          ? language === 'en'
+                            ? 'Checking...'
+                            : 'በማረጋገጥ ላይ...'
+                          : language === 'en'
+                            ? 'Check Reference'
+                            : 'ቁጥር አረጋግጥ'}
                       </Text>
                     </TouchableOpacity>
                     {paymentProofImage && (
@@ -7549,6 +8457,24 @@ export default function App() {
                       </TouchableOpacity>
                     )}
                   </View>
+                  {paymentVerifyFeedback && (
+                    <Text
+                      style={[
+                        styles.serverStatusText,
+                        {
+                          marginTop: 8,
+                          color:
+                            paymentVerifyFeedback.status === 'verified'
+                              ? '#166534'
+                              : paymentVerifyFeedback.status === 'pending'
+                                ? '#92400E'
+                                : '#B91C1C',
+                        },
+                      ]}
+                    >
+                      {paymentVerifyFeedback.message}
+                    </Text>
+                  )}
                   {paymentProofImage && (
                     <Image
                       source={{ uri: paymentProofImage }}
@@ -7557,7 +8483,8 @@ export default function App() {
                     />
                   )}
                 </View>
-              )}
+                );
+              })()}
 
               <View style={styles.summaryCard}>
                 <Text style={styles.summaryTitle}>{t.orderSummary}</Text>
@@ -7603,8 +8530,18 @@ export default function App() {
                 </View>
               </View>
 
-              <TouchableOpacity style={styles.primaryButton} onPress={requestOrder}>
-                <Text style={styles.primaryButtonText}>{t.submitRequest}</Text>
+              <TouchableOpacity
+                style={[styles.primaryButton, submittingOrder && { opacity: 0.6 }]}
+                disabled={submittingOrder}
+                onPress={() => void requestOrder()}
+              >
+                <Text style={styles.primaryButtonText}>
+                  {submittingOrder
+                    ? language === 'en'
+                      ? 'Submitting Order...'
+                      : 'ትዕዛዝ በመላክ ላይ...'
+                    : t.submitRequest}
+                </Text>
               </TouchableOpacity>
               <Text style={styles.checkoutNote}>{t.checkoutLater}</Text>
             </ScrollView>
@@ -7614,203 +8551,280 @@ export default function App() {
         {/* Order Receipt & 4-Step Tracking Modal */}
         <Modal
           visible={trackingOrder !== null}
+          transparent
           animationType="slide"
           onRequestClose={() => setTrackingOrder(null)}
         >
-          <View style={styles.modalSafe}>
-            {trackingOrder && (
-              <>
-                <View style={styles.detailHeader}>
-                  <TouchableOpacity onPress={() => setTrackingOrder(null)} style={styles.backButton}>
-                    <Text style={styles.backText}>‹</Text>
-                  </TouchableOpacity>
-                  <Text style={styles.detailHeaderTitle}>
-                    {language === 'en' ? 'Order Tracker' : 'የትዕዛዝ ክትትል'}
-                  </Text>
-                  <View style={styles.backButton} />
-                </View>
-                <ScrollView contentContainerStyle={styles.detailContent}>
-                  <View style={styles.guidanceCard}>
-                    <Text style={styles.detailEyebrow}>{trackingOrder.id}</Text>
-                    <Text style={styles.detailName}>
-                      ETB {trackingOrder.total.toLocaleString('en-US')}
-                    </Text>
-                    <Text style={styles.staffMeta}>
-                      {trackingOrder.customerName} · {trackingOrder.customerPhone}
-                    </Text>
-                    {trackingOrder.deliveryCity && (
-                      <Text style={styles.staffMeta}>
-                        {trackingOrder.deliveryProvider?.toUpperCase() ?? 'DELIVERY'} ·{' '}
-                        {trackingOrder.deliverySubcity
-                          ? `${trackingOrder.deliverySubcity}, `
-                          : ''}
-                        {trackingOrder.deliveryCity}
-                      </Text>
-                    )}
-                    {trackingOrder.paymentMethod && (
-                      <Text style={styles.staffMeta}>
-                        Payment: {trackingOrder.paymentMethod.toUpperCase()}
-                        {trackingOrder.paymentReference ? ` (${trackingOrder.paymentReference})` : ''}
-                      </Text>
-                    )}
-                    {trackingOrder.paymentProofImage && (
-                      <Image
-                        source={{ uri: trackingOrder.paymentProofImage }}
-                        style={styles.proofPreviewThumb}
-                        resizeMode="cover"
-                      />
-                    )}
-
-                    <View style={styles.trackerStepsWrap}>
-                      {(['requested', 'confirmed', 'out-for-delivery', 'completed'] as const).map(
-                        (step, idx) => {
-                          const orderRank =
-                            trackingOrder.status === 'cancelled'
-                              ? -1
-                              : ['requested', 'confirmed', 'out-for-delivery', 'completed'].indexOf(
-                                  trackingOrder.status,
-                                );
-                          const done = orderRank >= idx;
-                          return (
-                            <View key={step} style={styles.trackerStepRow}>
-                              <View style={[styles.trackerDot, done && styles.trackerDotActive]} />
-                              <Text style={[styles.trackerStepText, done && styles.trackerStepTextActive]}>
-                                {step === 'requested'
-                                  ? t.requested
-                                  : step === 'confirmed'
-                                    ? t.confirmed
-                                    : step === 'out-for-delivery'
-                                      ? t.outForDelivery
-                                      : t.completed}
-                              </Text>
-                            </View>
-                          );
-                        },
-                      )}
-                    </View>
-
-                    <View style={[styles.staffActions, { marginTop: 14 }]}>
-                      <TouchableOpacity
-                        style={styles.primarySmallButton}
-                        onPress={() => {
-                          setSupportOrderId(trackingOrder.id);
-                          setSupportTopic('Order & Payment');
-                          setSupportFeedback(null);
-                          setTrackingOrder(null);
-                          setShowSupportModal(true);
-                        }}
-                      >
-                        <Text style={styles.primarySmallButtonText}>
-                          💬 {language === 'en' ? 'Message Customer Support' : 'የደንበኞች ድጋፍን ያግኙ'}
+          <View style={styles.sheetOverlay}>
+            <View style={styles.cameraSheetCard}>
+              {trackingOrder && (
+                <>
+                  <View style={styles.cameraSheetHeader}>
+                    <View style={styles.cameraSheetHeaderLeft}>
+                      <View style={styles.cameraBadgeIcon}>
+                        <Text style={styles.cameraBadgeIconText}>📦</Text>
+                      </View>
+                      <View style={{ flex: 1 }}>
+                        <Text style={styles.cameraSheetTitle}>
+                          {language === 'en' ? 'Order Status & Tracking' : 'የትዕዛዝ ሁኔታ እና ክትትል'}
                         </Text>
-                      </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.secondarySmallButton}
-                        onPress={() =>
-                          void openExternalUrl(
-                            `tel:${branches.Women.supportPhone.replace(/\s+/g, '')}`,
-                            'Support Call',
-                          )
-                        }
-                      >
-                        <Text style={styles.secondarySmallButtonText}>
-                          📞 {language === 'en' ? 'Call Support' : 'ይደውሉ'}
+                        <Text style={styles.cameraSheetSubtitle}>
+                          {language === 'en'
+                            ? `Live order tracker for ${trackingOrder.id}`
+                            : `ወቅታዊ የትዕዛዝ ሁኔታ ለ${trackingOrder.id}`}
                         </Text>
-                      </TouchableOpacity>
+                      </View>
                     </View>
+                    <TouchableOpacity
+                      onPress={() => setTrackingOrder(null)}
+                      style={styles.sheetCloseButton}
+                    >
+                      <Text style={styles.sheetCloseText}>×</Text>
+                    </TouchableOpacity>
                   </View>
-                </ScrollView>
-              </>
-            )}
+                  <ScrollView
+                    style={{ maxHeight: Dimensions.get('window').height * 0.75 }}
+                    contentContainerStyle={{ padding: 16 }}
+                    keyboardShouldPersistTaps="handled"
+                  >
+                    <View style={styles.guidanceCard}>
+                      <Text style={styles.detailEyebrow}>{trackingOrder.id}</Text>
+                      <Text style={styles.detailName}>
+                        ETB {trackingOrder.total.toLocaleString('en-US')}
+                      </Text>
+                      <Text style={styles.staffMeta}>
+                        {trackingOrder.customerName} · {trackingOrder.customerPhone}
+                      </Text>
+                      {trackingOrder.deliveryCity && (
+                        <Text style={styles.staffMeta}>
+                          {trackingOrder.deliveryProvider?.toUpperCase() ?? 'DELIVERY'} ·{' '}
+                          {trackingOrder.deliverySubcity
+                            ? `${trackingOrder.deliverySubcity}, `
+                            : ''}
+                          {trackingOrder.deliveryCity}
+                        </Text>
+                      )}
+                      {trackingOrder.paymentMethod && (
+                        <Text style={styles.staffMeta}>
+                          Payment: {formatPaymentMethodLabel(trackingOrder.paymentMethod, language)}
+                          {trackingOrder.paymentReference ? ` (${trackingOrder.paymentReference})` : ''}
+                        </Text>
+                      )}
+                      {trackingOrder.paymentProofImage && (
+                        <Image
+                          source={{ uri: trackingOrder.paymentProofImage }}
+                          style={styles.proofPreviewThumb}
+                          resizeMode="cover"
+                        />
+                      )}
+
+                      <View style={styles.trackerStepsWrap}>
+                        {(['requested', 'confirmed', 'out-for-delivery', 'completed'] as const).map(
+                          (step, idx) => {
+                            const orderRank =
+                              trackingOrder.status === 'cancelled'
+                                ? -1
+                                : ['requested', 'confirmed', 'out-for-delivery', 'completed'].indexOf(
+                                    trackingOrder.status,
+                                  );
+                            const done = orderRank >= idx;
+                            const isCurrent =
+                              trackingOrder.status !== 'cancelled' &&
+                              trackingOrder.status !== 'completed' &&
+                              orderRank === idx;
+                            const stepLabel =
+                              step === 'requested'
+                                ? t.requested
+                                : step === 'confirmed'
+                                  ? t.confirmed
+                                  : step === 'out-for-delivery'
+                                    ? t.outForDelivery
+                                    : t.completed;
+                            return (
+                              <TrackerStepRow
+                                key={step}
+                                label={stepLabel}
+                                done={done}
+                                isCurrent={isCurrent}
+                              />
+                            );
+                          },
+                        )}
+                      </View>
+
+                      <View style={[styles.staffActions, { marginTop: 14, flexWrap: 'wrap' }]}>
+                        {(trackingOrder.status === 'requested' || trackingOrder.status === 'confirmed') && (
+                          <TouchableOpacity
+                            style={styles.secondarySmallButton}
+                            onPress={() => void cancelCustomerOrder(trackingOrder.id)}
+                          >
+                            <Text style={[styles.secondarySmallButtonText, { color: '#B91C1C' }]}>
+                              ✕ {language === 'en' ? 'Cancel Order' : 'ትዕዛዝ ሰርዝ'}
+                            </Text>
+                          </TouchableOpacity>
+                        )}
+                        <TouchableOpacity
+                          style={styles.primarySmallButton}
+                          onPress={() => {
+                            setSupportOrderId(trackingOrder.id);
+                            setSupportTopic('Order & Payment');
+                            setSupportFeedback(null);
+                            setTrackingOrder(null);
+                            setShowSupportModal(true);
+                          }}
+                        >
+                          <Text style={styles.primarySmallButtonText}>
+                            💬 {language === 'en' ? 'Message Support' : 'የደንበኞች ድጋፍ'}
+                          </Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.secondarySmallButton}
+                          onPress={() =>
+                            void openExternalUrl(
+                              `tel:${branches.Women.supportPhone.replace(/\s+/g, '')}`,
+                              'Support Call',
+                            )
+                          }
+                        >
+                          <Text style={styles.secondarySmallButtonText}>
+                            📞 {language === 'en' ? 'Call Support' : 'ይደውሉ'}
+                          </Text>
+                        </TouchableOpacity>
+                      </View>
+                    </View>
+                  </ScrollView>
+                </>
+              )}
+            </View>
           </View>
         </Modal>
 
         {/* Role-Based Account Auth Modal (Customer / Merchant / Owner) */}
         <Modal
           visible={showAuthModal}
+          transparent
           animationType="slide"
           onRequestClose={() => setShowAuthModal(false)}
         >
-          <View style={styles.modalSafe}>
-            <View style={styles.detailHeader}>
-              <TouchableOpacity onPress={() => setShowAuthModal(false)} style={styles.backButton}>
-                <Text style={styles.backText}>‹</Text>
-              </TouchableOpacity>
-              <Text style={styles.detailHeaderTitle}>
-                {language === 'en' ? 'Belika Account' : 'የቤሊካ መለያ'}
-              </Text>
-              <View style={styles.backButton} />
-            </View>
-            <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
-              {/* Server Status & URL Switcher */}
-              <View style={styles.serverPillBox}>
-                <View style={{ flex: 1 }}>
-                  <Text style={styles.serverPillText}>
-                    {serverReachable === 'online'
-                      ? '● Server Online · Cloud Sync Ready'
-                      : serverReachable === 'not-published'
-                        ? '⚠ Shared URL Returned 404 (Not Published)'
-                        : serverReachable === 'checking'
-                          ? 'Checking Belika server…'
-                          : '● Server Unreachable (Offline Mode)'}
-                  </Text>
-                  <Text style={styles.staffMeta} numberOfLines={1}>
-                    {apiBaseUrl}
-                  </Text>
+          <View style={styles.sheetOverlay}>
+            <View style={styles.cameraSheetCard}>
+              <View style={styles.cameraSheetHeader}>
+                <View style={styles.cameraSheetHeaderLeft}>
+                  <View style={styles.cameraBadgeIcon}>
+                    <Text style={styles.cameraBadgeIconText}>👤</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cameraSheetTitle}>
+                      {currentUser
+                        ? (language === 'en' ? 'Your Belika Account' : 'የበሊካ መለያዎ')
+                        : resetStep
+                          ? (language === 'en' ? 'Reset Password' : 'የይለፍ ቃል ቀይር')
+                          : showOtpStep
+                            ? (language === 'en' ? 'Verify Email Address' : 'ኢሜይልዎን ያረጋግጡ')
+                            : authMode === 'signup'
+                              ? (language === 'en' ? 'Create Customer Account' : 'የደንበኛ መለያ ይፍጠሩ')
+                              : authMode === 'claim-owner'
+                                ? (language === 'en' ? 'Setup Store Owner Account' : 'የባለቤት መለያ አዘጋጅ')
+                                : (language === 'en' ? 'Sign In' : 'ወደ መለያ ይግቡ')}
+                    </Text>
+                    <Text style={styles.cameraSheetSubtitle}>
+                      {resetStep
+                        ? (language === 'en' ? 'Verify with the 6-digit code sent to your email' : 'በኢሜይል የተላከውን የ6 አሃዝ ኮድ ያስገቡ')
+                        : showOtpStep
+                          ? (language === 'en' ? 'Enter the 6-digit code sent to your email' : 'ወደ ኢሜይልዎ የተላከውን የ6 አሃዝ ኮድ ያስገቡ')
+                          : (language === 'en' ? 'Customers & Belika Staff use the same sign-in' : 'ደንበኞች እና የበሊካ ሰራተኞች በአንድ መለያ ይገባሉ')}
+                    </Text>
+                  </View>
                 </View>
                 <TouchableOpacity
-                  style={styles.foldToggleBadge}
-                  onPress={() => setShowServerConfigInAuth((v) => !v)}
+                  onPress={() => {
+                    setShowAuthModal(false);
+                    setResetStep(null);
+                    setShowOtpStep(false);
+                  }}
+                  style={styles.sheetCloseButton}
                 >
-                  <Text style={styles.foldToggleText}>
-                    {showServerConfigInAuth ? 'Hide URL' : 'Server URL'}
-                  </Text>
+                  <Text style={styles.sheetCloseText}>×</Text>
                 </TouchableOpacity>
               </View>
-
-              {(showServerConfigInAuth || serverReachable === 'not-published') && (
-                <View style={styles.serverConfigCard}>
-                  <Text style={styles.filterSubLabel}>
-                    {serverReachable === 'not-published'
-                      ? 'Tip: Click "Share / Publish App" in AI Studio for the Shared URL, or switch to Dev URL while testing:'
-                      : 'Belika Server URL'}
-                  </Text>
-                  <TextInput
-                    value={apiBaseUrl}
-                    onChangeText={setApiBaseUrl}
-                    placeholder="https://..."
-                    placeholderTextColor={COLORS.subtle}
-                    autoCapitalize="none"
-                    style={styles.formInput}
-                  />
-                  <View style={styles.staffActions}>
+              <ScrollView
+                style={{ maxHeight: Dimensions.get('window').height * 0.78 }}
+                contentContainerStyle={{ padding: 18 }}
+                keyboardShouldPersistTaps="handled"
+              >
+              {/* Server Status & URL Switcher — visible to Owner Admin or if server offline */}
+              {(currentUser?.role === 'owner' || serverReachable !== 'online') && (
+                <>
+                  <View style={styles.serverPillBox}>
+                    <View style={{ flex: 1 }}>
+                      <Text style={styles.serverPillText}>
+                        {serverReachable === 'online'
+                          ? '● Server Online · Cloud Sync Ready'
+                          : serverReachable === 'not-published'
+                            ? '⚠ Shared URL Returned 404 (Not Published)'
+                            : serverReachable === 'checking'
+                              ? 'Checking Belika server…'
+                              : '● Server Unreachable (Offline Mode)'}
+                      </Text>
+                      <Text style={styles.staffMeta} numberOfLines={1}>
+                        {apiBaseUrl}
+                      </Text>
+                    </View>
                     <TouchableOpacity
-                      style={styles.primarySmallButton}
-                      onPress={() => void testServerConnection()}
+                      style={styles.foldToggleBadge}
+                      onPress={() => setShowServerConfigInAuth((v) => !v)}
                     >
-                      <Text style={styles.primarySmallButtonText}>Test Server</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.secondarySmallButton}
-                      onPress={() => {
-                        setApiBaseUrl(SHARED_API_BASE);
-                        setServerTestMsg(null);
-                      }}
-                    >
-                      <Text style={styles.secondarySmallButtonText}>Shared URL</Text>
-                    </TouchableOpacity>
-                    <TouchableOpacity
-                      style={styles.secondarySmallButton}
-                      onPress={() => {
-                        setApiBaseUrl(DEV_API_BASE);
-                        setServerTestMsg(null);
-                      }}
-                    >
-                      <Text style={styles.secondarySmallButtonText}>Dev URL</Text>
+                      <Text style={styles.foldToggleText}>
+                        {showServerConfigInAuth ? 'Hide URL' : 'Server URL'}
+                      </Text>
                     </TouchableOpacity>
                   </View>
-                  {serverTestMsg ? <Text style={styles.serverStatusText}>{serverTestMsg}</Text> : null}
-                </View>
+
+                  {(showServerConfigInAuth || serverReachable === 'not-published') && (
+                    <View style={styles.serverConfigCard}>
+                      <Text style={styles.filterSubLabel}>
+                        {serverReachable === 'not-published'
+                          ? 'Tip: Click "Share / Publish App" in AI Studio for the Shared URL, or switch to Dev URL while testing:'
+                          : 'Belika Server URL'}
+                      </Text>
+                      <TextInput
+                        value={apiBaseUrl}
+                        onChangeText={setApiBaseUrl}
+                        placeholder="https://..."
+                        placeholderTextColor={COLORS.subtle}
+                        autoCapitalize="none"
+                        style={styles.formInput}
+                      />
+                      <View style={styles.staffActions}>
+                        <TouchableOpacity
+                          style={styles.primarySmallButton}
+                          onPress={() => void testServerConnection()}
+                        >
+                          <Text style={styles.primarySmallButtonText}>Test Server</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.secondarySmallButton}
+                          onPress={() => {
+                            setApiBaseUrl(SHARED_API_BASE);
+                            setServerTestMsg(null);
+                          }}
+                        >
+                          <Text style={styles.secondarySmallButtonText}>Shared URL</Text>
+                        </TouchableOpacity>
+                        <TouchableOpacity
+                          style={styles.secondarySmallButton}
+                          onPress={() => {
+                            setApiBaseUrl(DEV_API_BASE);
+                            setServerTestMsg(null);
+                          }}
+                        >
+                          <Text style={styles.secondarySmallButtonText}>Dev URL</Text>
+                        </TouchableOpacity>
+                      </View>
+                      {serverTestMsg ? <Text style={styles.serverStatusText}>{serverTestMsg}</Text> : null}
+                    </View>
+                  )}
+                </>
               )}
 
               {currentUser ? (
@@ -7855,6 +8869,65 @@ export default function App() {
                       </Text>
                     </TouchableOpacity>
                   </View>
+
+                  {/* In-App Notifications Feed */}
+                  <View
+                    style={{
+                      marginTop: 14,
+                      backgroundColor: '#F7F7F5',
+                      borderWidth: 1,
+                      borderColor: COLORS.line,
+                      borderRadius: 2,
+                      padding: 12,
+                    }}
+                  >
+                    <View style={{ flexDirection: 'row', alignItems: 'center', justifyContent: 'space-between' }}>
+                      <Text style={{ fontSize: 12, fontWeight: '800', color: COLORS.ink }}>
+                        🔔 {language === 'en' ? 'Notifications' : 'ማሳወቂያዎች'}
+                        {unreadNotificationCount > 0 ? ` (${unreadNotificationCount})` : ''}
+                      </Text>
+                      {unreadNotificationCount > 0 && (
+                        <TouchableOpacity onPress={() => void markNotificationsRead()}>
+                          <Text style={{ fontSize: 11, fontWeight: '700', color: COLORS.crimson, textDecorationLine: 'underline' }}>
+                            {language === 'en' ? 'Mark all read' : 'ሁሉንም አንብብ'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                    </View>
+                    {notifications.length === 0 ? (
+                      <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 6 }}>
+                        {language === 'en'
+                          ? 'Order updates, support replies & restock alerts appear here.'
+                          : 'የትዕዛዝ ሁኔታ እና የድጋፍ መልሶች እዚህ ይታያሉ።'}
+                      </Text>
+                    ) : (
+                      notifications.slice(0, 6).map((item) => (
+                        <TouchableOpacity
+                          key={item.id}
+                          onPress={() => {
+                            if (!item.isRead) void markNotificationsRead(item.id);
+                          }}
+                          style={{
+                            marginTop: 8,
+                            padding: 8,
+                            backgroundColor: item.isRead ? '#FFFFFF' : '#FFFDFB',
+                            borderWidth: 1,
+                            borderColor: item.isRead ? COLORS.line : COLORS.crimson,
+                            borderRadius: 2,
+                          }}
+                        >
+                          <Text style={{ fontSize: 11.5, fontWeight: '700', color: COLORS.ink }}>
+                            {!item.isRead ? '● ' : ''}
+                            {language === 'en' ? item.title : item.titleAm}
+                          </Text>
+                          <Text style={{ fontSize: 11, color: COLORS.muted, marginTop: 2 }}>
+                            {language === 'en' ? item.body : item.bodyAm}
+                          </Text>
+                        </TouchableOpacity>
+                      ))
+                    )}
+                  </View>
+
                   {isStaffUser && (
                     <TouchableOpacity
                       style={[styles.primaryButton, { backgroundColor: COLORS.ink, marginTop: 12 }]}
@@ -7872,6 +8945,122 @@ export default function App() {
                   >
                     <Text style={styles.secondarySmallButtonText}>
                       {language === 'en' ? 'Sign Out' : 'ውጣ'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : resetStep === 'request' ? (
+                <View style={{ gap: 12, marginTop: 10 }}>
+                  {authError ? (
+                    <View style={styles.errorBannerBox}>
+                      <Text style={styles.errorBannerText}>{authError}</Text>
+                    </View>
+                  ) : null}
+                  <Text style={{ fontSize: 12, color: COLORS.muted }}>
+                    {language === 'en'
+                      ? 'Enter the email address or phone linked to your account to receive a 6-digit reset code.'
+                      : 'የ6 አሃዝ የይለፍ ቃል መቀየሪያ ኮድ ለማግኘት ኢሜይል ወይም ስልክ ያስገቡ።'}
+                  </Text>
+                  <TextInput
+                    value={resetIdentifier}
+                    onChangeText={setResetIdentifier}
+                    placeholder={language === 'en' ? 'Email or registered phone' : 'ኢሜይል ወይም ስልክ'}
+                    placeholderTextColor={COLORS.subtle}
+                    autoCapitalize="none"
+                    style={styles.formInput}
+                  />
+                  <TouchableOpacity
+                    style={styles.primaryButton}
+                    onPress={() => void requestResetOtp()}
+                    disabled={authSubmitting}
+                  >
+                    <Text style={styles.primaryButtonText}>
+                      {authSubmitting
+                        ? 'Sending…'
+                        : language === 'en'
+                          ? 'Send Reset Code'
+                          : 'ኮድ ላክ'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setResetStep(null);
+                      setAuthError(null);
+                    }}
+                    style={{ alignSelf: 'center', marginTop: 4 }}
+                  >
+                    <Text style={{ fontSize: 12, color: '#5E5E5B', textDecorationLine: 'underline' }}>
+                      {language === 'en' ? 'Back to Sign In' : 'ወደ መግቢያ ተመለስ'}
+                    </Text>
+                  </TouchableOpacity>
+                </View>
+              ) : resetStep === 'verify' ? (
+                <View style={{ gap: 12, marginTop: 10 }}>
+                  {authError ? (
+                    <View style={styles.errorBannerBox}>
+                      <Text style={styles.errorBannerText}>{authError}</Text>
+                    </View>
+                  ) : null}
+                  <View style={{ backgroundColor: '#F4F2EE', padding: 12, borderRadius: 2 }}>
+                    <Text style={{ fontSize: 12, color: COLORS.ink, fontWeight: '600' }}>
+                      {language === 'en'
+                        ? `Reset code sent to ${resetEmail}`
+                        : `ኮድ ወደ ${resetEmail} ተልኳል`}
+                    </Text>
+                    {devResetHint ? (
+                      <Text style={{ fontSize: 11, color: '#C83228', marginTop: 6, fontWeight: '700' }}>
+                        {language === 'en' ? `[Dev/Demo Code]: ${devResetHint}` : `[የሙከራ ኮድ]: ${devResetHint}`}
+                      </Text>
+                    ) : null}
+                  </View>
+                  <TextInput
+                    value={resetCode}
+                    onChangeText={setResetCode}
+                    placeholder="123456"
+                    placeholderTextColor={COLORS.subtle}
+                    keyboardType="number-pad"
+                    maxLength={6}
+                    style={[styles.formInput, { textAlign: 'center', fontSize: 18, letterSpacing: 6, fontWeight: 'bold' }]}
+                  />
+                  <View style={{ position: 'relative' }}>
+                    <TextInput
+                      value={resetNewPassword}
+                      onChangeText={setResetNewPassword}
+                      placeholder={language === 'en' ? 'New Password (6+ chars)' : 'አዲስ የይለፍ ቃል (6+)'}
+                      placeholderTextColor={COLORS.subtle}
+                      secureTextEntry={!showResetPassword}
+                      style={[styles.formInput, { marginTop: 0, paddingRight: 60 }]}
+                    />
+                    <TouchableOpacity
+                      onPress={() => setShowResetPassword((v) => !v)}
+                      style={{ position: 'absolute', right: 12, top: 12 }}
+                    >
+                      <Text style={{ fontSize: 12, fontWeight: '600', color: '#5E5E5B' }}>
+                        {showResetPassword ? (language === 'en' ? 'Hide' : 'ደብቅ') : (language === 'en' ? 'Show' : 'አሳይ')}
+                      </Text>
+                    </TouchableOpacity>
+                  </View>
+                  <TouchableOpacity
+                    style={styles.primaryButton}
+                    onPress={() => void completeResetPassword()}
+                    disabled={authSubmitting}
+                  >
+                    <Text style={styles.primaryButtonText}>
+                      {authSubmitting
+                        ? 'Updating…'
+                        : language === 'en'
+                          ? 'Update Password & Sign In'
+                          : 'የይለፍ ቃል ቀይርና ግባ'}
+                    </Text>
+                  </TouchableOpacity>
+                  <TouchableOpacity
+                    onPress={() => {
+                      setResetStep(null);
+                      setAuthError(null);
+                    }}
+                    style={{ alignSelf: 'center', marginTop: 4 }}
+                  >
+                    <Text style={{ fontSize: 12, color: '#5E5E5B', textDecorationLine: 'underline' }}>
+                      {language === 'en' ? 'Cancel' : 'ሰርዝ'}
                     </Text>
                   </TouchableOpacity>
                 </View>
@@ -7915,7 +9104,7 @@ export default function App() {
                     <View style={{ gap: 12, marginTop: 10 }}>
                       <View style={{ backgroundColor: '#F4F2EE', padding: 12, borderRadius: 2 }}>
                         <Text style={{ fontSize: 13, color: '#111', fontWeight: '600' }}>
-                          {language === 'en' ? 'Check your email' : 'ኢሜልዎን ይፈትሹ'}
+                          {language === 'en' ? 'Check your email' : 'ኢሜይልዎን ይፈትሹ'}
                         </Text>
                         <Text style={{ fontSize: 12, color: '#5E5E5B', marginTop: 4 }}>
                           {language === 'en'
@@ -8012,11 +9201,28 @@ export default function App() {
                           </Text>
                         </TouchableOpacity>
                       </View>
-                      {authMode === 'claim-owner' && (
+                      {authMode === 'signin' && (
+                        <TouchableOpacity
+                          onPress={() => {
+                            setAuthError(null);
+                            setResetIdentifier(authIdentifier);
+                            setResetCode('');
+                            setResetNewPassword('');
+                            setDevResetHint(null);
+                            setResetStep('request');
+                          }}
+                          style={{ alignSelf: 'flex-end', marginTop: 8 }}
+                        >
+                          <Text style={{ fontSize: 12, fontWeight: '600', color: '#5E5E5B', textDecorationLine: 'underline' }}>
+                            {language === 'en' ? 'Forgot password?' : 'የይለፍ ቃል ረሱ?'}
+                          </Text>
+                        </TouchableOpacity>
+                      )}
+                      {authMode === 'claim-owner' && passcodeRequired && (
                         <TextInput
                           value={authOwnerPin}
                           onChangeText={setAuthOwnerPin}
-                          placeholder="Server Setup Code (if configured)"
+                          placeholder="Admin setup passcode"
                           placeholderTextColor={COLORS.subtle}
                           secureTextEntry
                           style={styles.formInput}
@@ -8059,26 +9265,47 @@ export default function App() {
                 </>
               )}
             </ScrollView>
+            </View>
           </View>
         </Modal>
 
         {/* Direct Customer Support Modal */}
         <Modal
           visible={showSupportModal}
+          transparent
           animationType="slide"
           onRequestClose={() => setShowSupportModal(false)}
         >
-          <View style={styles.modalSafe}>
-            <View style={styles.detailHeader}>
-              <TouchableOpacity onPress={() => setShowSupportModal(false)} style={styles.backButton}>
-                <Text style={styles.backText}>‹</Text>
-              </TouchableOpacity>
-              <Text style={styles.detailHeaderTitle}>
-                {language === 'en' ? 'Belika Customer Support' : 'የቤሊካ ደንበኞች ድጋፍ'}
-              </Text>
-              <View style={styles.backButton} />
-            </View>
-            <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
+          <View style={styles.sheetOverlay}>
+            <View style={styles.cameraSheetCard}>
+              <View style={styles.cameraSheetHeader}>
+                <View style={styles.cameraSheetHeaderLeft}>
+                  <View style={styles.cameraBadgeIcon}>
+                    <Text style={styles.cameraBadgeIconText}>💬</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cameraSheetTitle}>
+                      {language === 'en' ? 'Belika Customer Support' : 'የቤሊካ ደንበኞች ድጋፍ'}
+                    </Text>
+                    <Text style={styles.cameraSheetSubtitle}>
+                      {language === 'en'
+                        ? 'Direct help for orders, payments, and branch delivery'
+                        : 'ፈጣን ድጋፍ ለትዕዛዝ፣ ክፍያ እና ማድረሻ'}
+                    </Text>
+                  </View>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setShowSupportModal(false)}
+                  style={styles.sheetCloseButton}
+                >
+                  <Text style={styles.sheetCloseText}>×</Text>
+                </TouchableOpacity>
+              </View>
+              <ScrollView
+                style={{ maxHeight: Dimensions.get('window').height * 0.78 }}
+                contentContainerStyle={{ padding: 18 }}
+                keyboardShouldPersistTaps="handled"
+              >
               <View style={styles.guidanceCard}>
                 <Text style={styles.guidanceTitle}>
                   {language === 'en' ? 'Need urgent payment or delivery help?' : 'ፈጣን እገዛ ይፈልጋሉ?'}
@@ -8101,12 +9328,14 @@ export default function App() {
                       >
                         <Text style={styles.branchActionText}>✈️ Telegram</Text>
                       </TouchableOpacity>
-                      <TouchableOpacity
-                        style={styles.branchActionBtn}
-                        onPress={() => void openExternalUrl(supBranch.tiktokUrl, 'TikTok')}
-                      >
-                        <Text style={styles.branchActionText}>🎵 TikTok</Text>
-                      </TouchableOpacity>
+                      {Boolean(supBranch.tiktokUrl?.trim()) && (
+                        <TouchableOpacity
+                          style={styles.branchActionBtn}
+                          onPress={() => void openExternalUrl(supBranch.tiktokUrl, 'TikTok')}
+                        >
+                          <Text style={styles.branchActionText}>🎵 TikTok</Text>
+                        </TouchableOpacity>
+                      )}
                       <TouchableOpacity
                         style={styles.branchActionBtn}
                         onPress={() => void openExternalUrl(INSTAGRAM_URL, 'Instagram')}
@@ -8181,6 +9410,7 @@ export default function App() {
                 </View>
               )}
             </ScrollView>
+            </View>
           </View>
         </Modal>
 
@@ -8304,13 +9534,24 @@ export default function App() {
                             ? t.pickup
                             : `${order.deliveryProvider?.toUpperCase() ?? 'DELIVERY'} · ${order.deliverySubcity ? `${order.deliverySubcity}, ` : ''}${order.deliveryCity ?? 'Addis Ababa'}`}{' '}
                           · ETB {order.total.toLocaleString('en-US')}
-                          {order.paymentMethod ? ` · ${order.paymentMethod.toUpperCase()}` : ''}
+                          {order.paymentMethod ? ` · ${formatPaymentMethodLabel(order.paymentMethod, language)}` : ''}
                           {order.promoCode ? ` · ${order.promoCode}` : ''}
                         </Text>
                         {order.fulfillment === 'delivery' && order.deliveryAddress ? (
                           <Text style={styles.staffMeta}>
                             {order.deliveryAddress}
                             {order.deliveryLandmark ? ` (${order.deliveryLandmark})` : ''}
+                          </Text>
+                        ) : null}
+                        {order.paymentMethod && order.paymentMethod !== 'cod' ? (
+                          <Text style={styles.staffMeta}>
+                            {order.paymentReference ? `Ref: ${order.paymentReference} · ` : ''}
+                            {order.paymentStatus === 'merchant_verified' ||
+                            order.paymentStatus === 'gateway_verified'
+                              ? 'Payment Verified'
+                              : order.paymentStatus === 'rejected'
+                                ? 'Payment Rejected'
+                                : 'Payment Pending Review'}
                           </Text>
                         ) : null}
                         {order.paymentProofImage && (
@@ -8343,17 +9584,43 @@ export default function App() {
                             </Text>
                           );
                         })}
+                        {order.paymentMethod &&
+                          order.paymentMethod !== 'cod' &&
+                          order.status !== 'cancelled' &&
+                          order.paymentStatus !== 'merchant_verified' &&
+                          order.paymentStatus !== 'gateway_verified' && (
+                            <View style={styles.staffActions}>
+                              <TouchableOpacity
+                                style={[styles.primarySmallButton, { backgroundColor: '#1F5E3B' }]}
+                                onPress={() => void verifyOrderPayment(order.id, 'verified')}
+                              >
+                                <Text style={styles.primarySmallButtonText}>
+                                  {language === 'en' ? 'Confirm Payment' : 'ክፍያ አረጋግጥ'}
+                                </Text>
+                              </TouchableOpacity>
+                              {order.paymentStatus !== 'rejected' && (
+                                <TouchableOpacity
+                                  style={styles.secondarySmallButton}
+                                  onPress={() => void verifyOrderPayment(order.id, 'rejected')}
+                                >
+                                  <Text style={styles.secondarySmallButtonText}>
+                                    {language === 'en' ? 'Reject Payment' : 'ክፍያ ውድቅ አድርግ'}
+                                  </Text>
+                                </TouchableOpacity>
+                              )}
+                            </View>
+                          )}
                         {order.status === 'requested' && (
                           <View style={styles.staffActions}>
                             <TouchableOpacity
                               style={styles.primarySmallButton}
-                              onPress={() => updateOrderStatus(order.id, 'confirmed')}
+                              onPress={() => void updateOrderStatus(order.id, 'confirmed')}
                             >
                               <Text style={styles.primarySmallButtonText}>{t.confirmOrder}</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
                               style={styles.secondarySmallButton}
-                              onPress={() => updateOrderStatus(order.id, 'cancelled')}
+                              onPress={() => void updateOrderStatus(order.id, 'cancelled')}
                             >
                               <Text style={styles.secondarySmallButtonText}>{t.cancelOrder}</Text>
                             </TouchableOpacity>
@@ -8363,19 +9630,19 @@ export default function App() {
                           <View style={styles.staffActions}>
                             <TouchableOpacity
                               style={[styles.primarySmallButton, { backgroundColor: COLORS.terracotta }]}
-                              onPress={() => updateOrderStatus(order.id, 'out-for-delivery')}
+                              onPress={() => void updateOrderStatus(order.id, 'out-for-delivery')}
                             >
                               <Text style={styles.primarySmallButtonText}>{t.outForDelivery}</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
                               style={styles.primarySmallButton}
-                              onPress={() => updateOrderStatus(order.id, 'completed')}
+                              onPress={() => void updateOrderStatus(order.id, 'completed')}
                             >
                               <Text style={styles.primarySmallButtonText}>{t.completeOrder}</Text>
                             </TouchableOpacity>
                             <TouchableOpacity
                               style={styles.secondarySmallButton}
-                              onPress={() => updateOrderStatus(order.id, 'cancelled')}
+                              onPress={() => void updateOrderStatus(order.id, 'cancelled')}
                             >
                               <Text style={styles.secondarySmallButtonText}>{t.cancelOrder}</Text>
                             </TouchableOpacity>
@@ -8385,7 +9652,7 @@ export default function App() {
                           <View style={styles.staffActions}>
                             <TouchableOpacity
                               style={styles.primarySmallButton}
-                              onPress={() => updateOrderStatus(order.id, 'completed')}
+                              onPress={() => void updateOrderStatus(order.id, 'completed')}
                             >
                               <Text style={styles.primarySmallButtonText}>{t.completeOrder}</Text>
                             </TouchableOpacity>
@@ -8625,16 +9892,26 @@ export default function App() {
                           <TouchableOpacity
                             style={styles.foldToggleBadge}
                             onPress={() =>
-                              setPromos((prev) =>
-                                prev.map((x) => (x.code === pr.code ? { ...x, active: !x.active } : x)),
-                              )
+                              setPromos((prev) => {
+                                const next = prev.map((x) =>
+                                  x.code === pr.code ? { ...x, active: !x.active } : x,
+                                );
+                                syncPromosToServer(next);
+                                return next;
+                              })
                             }
                           >
                             <Text style={styles.foldToggleText}>{pr.active ? 'Active' : 'Paused'}</Text>
                           </TouchableOpacity>
                           <TouchableOpacity
                             style={styles.deleteIconBtn}
-                            onPress={() => setPromos((prev) => prev.filter((x) => x.code !== pr.code))}
+                            onPress={() =>
+                              setPromos((prev) => {
+                                const next = prev.filter((x) => x.code !== pr.code);
+                                syncPromosToServer(next);
+                                return next;
+                              })
+                            }
                           >
                             <Text style={styles.deleteIconText}>🗑</Text>
                           </TouchableOpacity>
@@ -8649,112 +9926,373 @@ export default function App() {
               {staffSection === 'admin' && currentUser?.role === 'owner' && (
                 <>
                   <Text style={styles.staffSectionTitle}>
-                    {language === 'en' ? 'Add Merchant / Staff Account' : 'አዲስ ነጋዴ / ሰራተኛ ጨምር'}
+                    {language === 'en' ? 'Owner Admin Workspace' : 'የባለቤት መቆጣጠሪያ'}
                   </Text>
                   {adminFeedback ? <Text style={styles.serverStatusText}>{adminFeedback}</Text> : null}
-                  <TextInput
-                    value={newStaffName}
-                    onChangeText={setNewStaffName}
-                    placeholder="Staff Name"
-                    placeholderTextColor={COLORS.muted}
-                    style={styles.formInput}
-                  />
-                  <TextInput
-                    value={newStaffIdentifier}
-                    onChangeText={setNewStaffIdentifier}
-                    placeholder="Login Email or Phone (+2519…)"
-                    placeholderTextColor={COLORS.muted}
-                    autoCapitalize="none"
-                    style={styles.formInput}
-                  />
-                  <TextInput
-                    value={newStaffPassword}
-                    onChangeText={setNewStaffPassword}
-                    placeholder="PIN or Password"
-                    placeholderTextColor={COLORS.muted}
-                    secureTextEntry
-                    style={styles.formInput}
-                  />
-                  <View style={styles.sizeRow}>
-                    {(['All', 'Women', 'Men', 'Kids'] as Department[]).map((dep) => (
-                      <TouchableOpacity
-                        key={`st-dep-${dep}`}
-                        onPress={() => setNewStaffBranch(dep)}
-                        style={[styles.miniChip, newStaffBranch === dep && styles.miniChipActive]}
-                      >
-                        <Text style={[styles.miniChipText, newStaffBranch === dep && styles.miniChipTextActive]}>
-                          {dep}
-                        </Text>
-                      </TouchableOpacity>
-                    ))}
-                    <TouchableOpacity
-                      onPress={() => setNewStaffRole((r) => (r === 'merchant' ? 'owner' : 'merchant'))}
-                      style={styles.miniChip}
-                    >
-                      <Text style={styles.miniChipText}>Role: {newStaffRole}</Text>
-                    </TouchableOpacity>
-                  </View>
-                  <TouchableOpacity style={styles.primaryButton} onPress={() => void createStaffAccount()}>
-                    <Text style={styles.primaryButtonText}>Create Merchant Login</Text>
-                  </TouchableOpacity>
 
-                  {staffAccounts.map((st) => (
-                    <View key={st.id} style={[styles.staffCard, { marginTop: 8 }]}>
-                      <Text style={styles.staffCardTitle}>
-                        {st.name} · {st.role.toUpperCase()} ({st.assignedBranch})
-                      </Text>
-                      <Text style={styles.staffMeta}>{st.identifier}</Text>
-                    </View>
-                  ))}
-
-                  <Text style={styles.staffSectionTitle}>
-                    {language === 'en' ? 'Edit Store Locations & Channels' : 'የሱቅ አድራሻ እና ቻናሎች'}
-                  </Text>
-                  <View style={styles.sizeRow}>
-                    {(['Women', 'Men', 'Kids'] as BranchDepartment[]).map((bDept) => (
+                  <ScrollView
+                    horizontal
+                    showsHorizontalScrollIndicator={false}
+                    style={{ marginBottom: 12 }}
+                    contentContainerStyle={{ gap: 6 }}
+                  >
+                    {(
+                      [
+                        { id: 'locations', label: language === 'en' ? 'Locations & Map' : 'አድራሻ እና ካርታ' },
+                        { id: 'payments', label: language === 'en' ? 'Banks & Telebirr' : 'ባንኮች እና ቴሌብር' },
+                        { id: 'social', label: language === 'en' ? 'Social & Support' : 'ማህበራዊ እና ድጋፍ' },
+                        { id: 'team', label: language === 'en' ? 'Team' : 'ሰራተኞች' },
+                      ] as const
+                    ).map((sub) => (
                       <TouchableOpacity
-                        key={`br-edit-${bDept}`}
-                        onPress={() => setEditingBranchDept(bDept)}
-                        style={[styles.sizeChip, editingBranchDept === bDept && styles.sizeChipActive]}
+                        key={sub.id}
+                        onPress={() => setAdminSubTab(sub.id)}
+                        style={[styles.sizeChip, adminSubTab === sub.id && styles.sizeChipActive]}
                       >
                         <Text
                           style={[
                             styles.sizeChipText,
-                            editingBranchDept === bDept && styles.sizeChipTextActive,
+                            adminSubTab === sub.id && styles.sizeChipTextActive,
                           ]}
                         >
-                          {departmentLabel(bDept)}
+                          {sub.label}
                         </Text>
                       </TouchableOpacity>
                     ))}
-                  </View>
-                  {(() => {
+                  </ScrollView>
+
+                  {adminSubTab !== 'team' && (
+                    <View style={styles.sizeRow}>
+                      {(['Women', 'Men', 'Kids'] as BranchDepartment[]).map((bDept) => (
+                        <TouchableOpacity
+                          key={`br-edit-${bDept}`}
+                          onPress={() => setEditingBranchDept(bDept)}
+                          style={[styles.sizeChip, editingBranchDept === bDept && styles.sizeChipActive]}
+                        >
+                          <Text
+                            style={[
+                              styles.sizeChipText,
+                              editingBranchDept === bDept && styles.sizeChipTextActive,
+                            ]}
+                          >
+                            {departmentLabel(bDept)}
+                          </Text>
+                        </TouchableOpacity>
+                      ))}
+                    </View>
+                  )}
+
+                  {adminSubTab === 'locations' && (() => {
                     const br = branches[editingBranchDept];
                     const updateBr = (field: keyof BranchInfo, val: string) =>
                       setBranches((prev) => ({
                         ...prev,
                         [editingBranchDept]: { ...prev[editingBranchDept], [field]: val },
                       }));
+                    const updateCoord = (axis: 'lat' | 'lng', rawVal: string) => {
+                      const num = Number(rawVal);
+                      if (!Number.isFinite(num)) return;
+                      setBranches((prev) => {
+                        const nextCoords = { ...prev[editingBranchDept].coords, [axis]: num };
+                        return {
+                          ...prev,
+                          [editingBranchDept]: {
+                            ...prev[editingBranchDept],
+                            coords: nextCoords,
+                            mapsUrl: `https://www.google.com/maps/search/?api=1&query=${nextCoords.lat},${nextCoords.lng}`,
+                          },
+                        };
+                      });
+                    };
+                    const applyLocationAll = () => {
+                      const src = branches[editingBranchDept];
+                      setBranches((prev) => ({
+                        Women: {
+                          ...prev.Women,
+                          address: src.address,
+                          addressAm: src.addressAm,
+                          landmark: src.landmark,
+                          landmarkAm: src.landmarkAm,
+                          mapsUrl: src.mapsUrl,
+                          coords: { ...src.coords },
+                        },
+                        Men: {
+                          ...prev.Men,
+                          address: src.address,
+                          addressAm: src.addressAm,
+                          landmark: src.landmark,
+                          landmarkAm: src.landmarkAm,
+                          mapsUrl: src.mapsUrl,
+                          coords: { ...src.coords },
+                        },
+                        Kids: {
+                          ...prev.Kids,
+                          address: src.address,
+                          addressAm: src.addressAm,
+                          landmark: src.landmark,
+                          landmarkAm: src.landmarkAm,
+                          mapsUrl: src.mapsUrl,
+                          coords: { ...src.coords },
+                        },
+                      }));
+                      setAdminFeedback('Copied address & Google Map pin to all 3 branches. Tap Save to publish.');
+                    };
                     return (
-                      <View>
-                        <Text style={styles.filterSubLabel}>Address</Text>
+                      <View style={styles.staffCard}>
+                        <Text style={styles.filterSubLabel}>Branch Address (English)</Text>
                         <TextInput value={br.address} onChangeText={(v) => updateBr('address', v)} style={styles.formInput} />
+                        <Text style={styles.filterSubLabel}>Branch Address (Amharic)</Text>
+                        <TextInput value={br.addressAm} onChangeText={(v) => updateBr('addressAm', v)} style={styles.formInput} />
                         <Text style={styles.filterSubLabel}>Landmark</Text>
                         <TextInput value={br.landmark} onChangeText={(v) => updateBr('landmark', v)} style={styles.formInput} />
-                        <Text style={styles.filterSubLabel}>Sales Phone</Text>
-                        <TextInput value={br.salesPhone} onChangeText={(v) => updateBr('salesPhone', v)} style={styles.formInput} />
-                        <Text style={styles.filterSubLabel}>Telegram Channel URL</Text>
-                        <TextInput value={br.telegramChannel} onChangeText={(v) => updateBr('telegramChannel', v)} autoCapitalize="none" style={styles.formInput} />
-                        <Text style={styles.filterSubLabel}>TikTok URL</Text>
-                        <TextInput value={br.tiktokUrl} onChangeText={(v) => updateBr('tiktokUrl', v)} autoCapitalize="none" style={styles.formInput} />
-                        <Text style={styles.filterSubLabel}>Google Maps URL</Text>
+                        <Text style={styles.filterSubLabel}>Opening Hours</Text>
+                        <TextInput value={br.hours} onChangeText={(v) => updateBr('hours', v)} style={styles.formInput} />
+                        <View style={{ flexDirection: 'row', gap: 8 }}>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.filterSubLabel}>Map Latitude</Text>
+                            <TextInput
+                              value={String(br.coords.lat)}
+                              onChangeText={(v) => updateCoord('lat', v)}
+                              keyboardType="numeric"
+                              style={styles.formInput}
+                            />
+                          </View>
+                          <View style={{ flex: 1 }}>
+                            <Text style={styles.filterSubLabel}>Map Longitude</Text>
+                            <TextInput
+                              value={String(br.coords.lng)}
+                              onChangeText={(v) => updateCoord('lng', v)}
+                              keyboardType="numeric"
+                              style={styles.formInput}
+                            />
+                          </View>
+                        </View>
+                        <Text style={styles.filterSubLabel}>Exact Google Maps URL</Text>
                         <TextInput value={br.mapsUrl} onChangeText={(v) => updateBr('mapsUrl', v)} autoCapitalize="none" style={styles.formInput} />
+                        <View style={[styles.staffActions, { marginTop: 10 }]}>
+                          <TouchableOpacity
+                            style={styles.secondarySmallButton}
+                            onPress={() => void openExternalUrl(br.mapsUrl, 'Google Maps')}
+                          >
+                            <Text style={styles.secondarySmallButtonText}>Open Google Map ↗</Text>
+                          </TouchableOpacity>
+                          <TouchableOpacity
+                            style={styles.secondarySmallButton}
+                            onPress={applyLocationAll}
+                          >
+                            <Text style={styles.secondarySmallButtonText}>Apply to All 3</Text>
+                          </TouchableOpacity>
+                        </View>
                         <TouchableOpacity style={styles.primaryButton} onPress={() => void saveBranchesToServer()}>
-                          <Text style={styles.primaryButtonText}>Save Branch Directory</Text>
+                          <Text style={styles.primaryButtonText}>Save & Publish Directory</Text>
                         </TouchableOpacity>
                       </View>
                     );
                   })()}
+
+                  {adminSubTab === 'payments' && (() => {
+                    const br = branches[editingBranchDept];
+                    const updateTelebirr = (val: string) =>
+                      setBranches((prev) => ({
+                        ...prev,
+                        [editingBranchDept]: { ...prev[editingBranchDept], telebirrAccount: val },
+                      }));
+                    const updateBank = (bankId: EthiopianBankId, val: string) =>
+                      setBranches((prev) => {
+                        const cur = prev[editingBranchDept];
+                        const nextBanks = {
+                          ...createDefaultBankAccounts(),
+                          ...(cur.bankAccounts ?? {}),
+                          [bankId]: val,
+                        };
+                        return {
+                          ...prev,
+                          [editingBranchDept]: {
+                            ...cur,
+                            bankAccounts: nextBanks,
+                            cbeAccount: bankId === 'cbe' ? val : cur.cbeAccount,
+                          },
+                        };
+                      });
+                    const copyPaymentsAll = () => {
+                      const src = branches[editingBranchDept];
+                      const nextBanks = {
+                        ...createDefaultBankAccounts(),
+                        ...(src.bankAccounts ?? {}),
+                      };
+                      setBranches((prev) => ({
+                        Women: { ...prev.Women, telebirrAccount: src.telebirrAccount, cbeAccount: nextBanks.cbe ?? '', bankAccounts: { ...nextBanks } },
+                        Men: { ...prev.Men, telebirrAccount: src.telebirrAccount, cbeAccount: nextBanks.cbe ?? '', bankAccounts: { ...nextBanks } },
+                        Kids: { ...prev.Kids, telebirrAccount: src.telebirrAccount, cbeAccount: nextBanks.cbe ?? '', bankAccounts: { ...nextBanks } },
+                      }));
+                      setAdminFeedback('Copied Telebirr & bank accounts to all 3 branches. Tap Save to publish.');
+                    };
+                    return (
+                      <View style={styles.staffCard}>
+                        <Text style={styles.staffMeta}>
+                          Only Telebirr and Ethiopian banks with a filled account number appear at checkout. Leave unused banks blank to keep them hidden.
+                        </Text>
+                        <Text style={styles.filterSubLabel}>Telebirr Account</Text>
+                        <TextInput
+                          value={br.telebirrAccount}
+                          onChangeText={updateTelebirr}
+                          placeholder="0917229698"
+                          placeholderTextColor={COLORS.muted}
+                          style={styles.formInput}
+                        />
+                        {ETHIOPIAN_BANKS.map((bank) => {
+                          const val = getBankAccountNumber(br, bank.id);
+                          const isActive = Boolean(val.trim());
+                          return (
+                            <View key={`exp-bank-${bank.id}`} style={{ marginTop: 8 }}>
+                              <View style={{ flexDirection: 'row', justifyContent: 'space-between', alignItems: 'center' }}>
+                                <Text style={styles.filterSubLabel}>{bank.name}</Text>
+                                <Text
+                                  style={{
+                                    fontSize: 10,
+                                    fontWeight: '800',
+                                    color: isActive ? '#1F5E3B' : COLORS.muted,
+                                  }}
+                                >
+                                  {isActive ? 'ACTIVE' : 'HIDDEN'}
+                                </Text>
+                              </View>
+                              <TextInput
+                                value={val}
+                                onChangeText={(v) => updateBank(bank.id, v)}
+                                placeholder="Leave empty to hide"
+                                placeholderTextColor={COLORS.muted}
+                                style={[styles.formInput, { marginTop: 4 }]}
+                              />
+                            </View>
+                          );
+                        })}
+                        <View style={[styles.staffActions, { marginTop: 10 }]}>
+                          <TouchableOpacity style={styles.secondarySmallButton} onPress={copyPaymentsAll}>
+                            <Text style={styles.secondarySmallButtonText}>Copy Accounts to All 3</Text>
+                          </TouchableOpacity>
+                        </View>
+                        <TouchableOpacity style={styles.primaryButton} onPress={() => void saveBranchesToServer()}>
+                          <Text style={styles.primaryButtonText}>Save Payment Accounts</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })()}
+
+                  {adminSubTab === 'social' && (() => {
+                    const br = branches[editingBranchDept];
+                    const updateBr = (field: keyof BranchInfo, val: string) =>
+                      setBranches((prev) => ({
+                        ...prev,
+                        [editingBranchDept]: { ...prev[editingBranchDept], [field]: val },
+                      }));
+                    const copyPhonesAll = () => {
+                      const src = branches[editingBranchDept];
+                      setBranches((prev) => ({
+                        Women: { ...prev.Women, salesPhone: src.salesPhone, supportPhone: src.supportPhone },
+                        Men: { ...prev.Men, salesPhone: src.salesPhone, supportPhone: src.supportPhone },
+                        Kids: { ...prev.Kids, salesPhone: src.salesPhone, supportPhone: src.supportPhone },
+                      }));
+                      setAdminFeedback('Copied Sales & Support phone numbers to all 3 branches. Tap Save to publish.');
+                    };
+                    return (
+                      <View style={styles.staffCard}>
+                        <Text style={styles.filterSubLabel}>Sales Phone</Text>
+                        <TextInput value={br.salesPhone} onChangeText={(v) => updateBr('salesPhone', v)} style={styles.formInput} />
+                        <Text style={styles.filterSubLabel}>Customer Support Phone</Text>
+                        <TextInput value={br.supportPhone} onChangeText={(v) => updateBr('supportPhone', v)} style={styles.formInput} />
+                        <Text style={styles.filterSubLabel}>Telegram Channel URL</Text>
+                        <TextInput
+                          value={br.telegramChannel}
+                          onChangeText={(v) => {
+                            updateBr('telegramChannel', v);
+                            updateBr('telegramSupport', v);
+                          }}
+                          autoCapitalize="none"
+                          style={styles.formInput}
+                        />
+                        <Text style={styles.filterSubLabel}>TikTok URL (leave empty to hide)</Text>
+                        <TextInput
+                          value={br.tiktokUrl}
+                          onChangeText={(v) => updateBr('tiktokUrl', v)}
+                          placeholder="https://www.tiktok.com/@..."
+                          placeholderTextColor={COLORS.muted}
+                          autoCapitalize="none"
+                          style={styles.formInput}
+                        />
+                        <View style={[styles.staffActions, { marginTop: 10 }]}>
+                          <TouchableOpacity style={styles.secondarySmallButton} onPress={copyPhonesAll}>
+                            <Text style={styles.secondarySmallButtonText}>Copy Phones to All 3</Text>
+                          </TouchableOpacity>
+                        </View>
+                        <TouchableOpacity style={styles.primaryButton} onPress={() => void saveBranchesToServer()}>
+                          <Text style={styles.primaryButtonText}>Save Social & Phones</Text>
+                        </TouchableOpacity>
+                      </View>
+                    );
+                  })()}
+
+                  {adminSubTab === 'team' && (
+                    <View>
+                      <Text style={styles.formLabel}>
+                        {language === 'en' ? 'Add Merchant / Staff Account' : 'አዲስ ነጋዴ / ሰራተኛ ጨምር'}
+                      </Text>
+                      <TextInput
+                        value={newStaffName}
+                        onChangeText={setNewStaffName}
+                        placeholder="Staff Name"
+                        placeholderTextColor={COLORS.muted}
+                        style={styles.formInput}
+                      />
+                      <TextInput
+                        value={newStaffIdentifier}
+                        onChangeText={setNewStaffIdentifier}
+                        placeholder="Login Email or Phone (+2519…)"
+                        placeholderTextColor={COLORS.muted}
+                        autoCapitalize="none"
+                        style={styles.formInput}
+                      />
+                      <TextInput
+                        value={newStaffPassword}
+                        onChangeText={setNewStaffPassword}
+                        placeholder="PIN or Password"
+                        placeholderTextColor={COLORS.muted}
+                        secureTextEntry
+                        style={styles.formInput}
+                      />
+                      <View style={styles.sizeRow}>
+                        {(['All', 'Women', 'Men', 'Kids'] as Department[]).map((dep) => (
+                          <TouchableOpacity
+                            key={`st-dep-${dep}`}
+                            onPress={() => setNewStaffBranch(dep)}
+                            style={[styles.miniChip, newStaffBranch === dep && styles.miniChipActive]}
+                          >
+                            <Text style={[styles.miniChipText, newStaffBranch === dep && styles.miniChipTextActive]}>
+                              {dep}
+                            </Text>
+                          </TouchableOpacity>
+                        ))}
+                        <TouchableOpacity
+                          onPress={() => setNewStaffRole((r) => (r === 'merchant' ? 'owner' : 'merchant'))}
+                          style={styles.miniChip}
+                        >
+                          <Text style={styles.miniChipText}>Role: {newStaffRole}</Text>
+                        </TouchableOpacity>
+                      </View>
+                      <TouchableOpacity style={styles.primaryButton} onPress={() => void createStaffAccount()}>
+                        <Text style={styles.primaryButtonText}>Create Merchant Login</Text>
+                      </TouchableOpacity>
+
+                      {staffAccounts.map((st) => (
+                        <View key={st.id} style={[styles.staffCard, { marginTop: 8 }]}>
+                          <Text style={styles.staffCardTitle}>
+                            {st.name} · {st.role.toUpperCase()} ({st.assignedBranch})
+                          </Text>
+                          <Text style={styles.staffMeta}>{st.identifier}</Text>
+                        </View>
+                      ))}
+                    </View>
+                  )}
                 </>
               )}
 
@@ -9766,20 +11304,40 @@ export default function App() {
         {/* Track Order Lookup Modal (matches Web Client Services Track Order) */}
         <Modal
           visible={showTrackLookupModal}
+          transparent
           animationType="slide"
           onRequestClose={() => setShowTrackLookupModal(false)}
         >
-          <View style={styles.modalSafe}>
-            <View style={styles.detailHeader}>
-              <TouchableOpacity onPress={() => setShowTrackLookupModal(false)} style={styles.backButton}>
-                <Text style={styles.backText}>‹</Text>
-              </TouchableOpacity>
-              <Text style={styles.detailHeaderTitle}>
-                {language === 'en' ? 'Track Order' : 'ትዕዛዝ ተከታተል'}
-              </Text>
-              <View style={styles.backButton} />
-            </View>
-            <ScrollView contentContainerStyle={styles.formContent} keyboardShouldPersistTaps="handled">
+          <View style={styles.sheetOverlay}>
+            <View style={styles.cameraSheetCard}>
+              <View style={styles.cameraSheetHeader}>
+                <View style={styles.cameraSheetHeaderLeft}>
+                  <View style={styles.cameraBadgeIcon}>
+                    <Text style={styles.cameraBadgeIconText}>🔍</Text>
+                  </View>
+                  <View style={{ flex: 1 }}>
+                    <Text style={styles.cameraSheetTitle}>
+                      {language === 'en' ? 'Track Your Order' : 'ትዕዛዝዎን ይከታተሉ'}
+                    </Text>
+                    <Text style={styles.cameraSheetSubtitle}>
+                      {language === 'en'
+                        ? 'Live delivery status with Order ID & Phone'
+                        : 'በትዕዛዝ ቁጥር እና ስልክ የማድረስ ሁኔታ ይመልከቱ'}
+                    </Text>
+                  </View>
+                </View>
+                <TouchableOpacity
+                  onPress={() => setShowTrackLookupModal(false)}
+                  style={styles.sheetCloseButton}
+                >
+                  <Text style={styles.sheetCloseText}>×</Text>
+                </TouchableOpacity>
+              </View>
+              <ScrollView
+                style={{ maxHeight: Dimensions.get('window').height * 0.78 }}
+                contentContainerStyle={{ padding: 18 }}
+                keyboardShouldPersistTaps="handled"
+              >
               <Text style={styles.formLabel}>
                 {language === 'en' ? 'Order ID' : 'የትዕዛዝ መለያ'}
               </Text>
@@ -9842,19 +11400,25 @@ export default function App() {
                                 trackLookupResult.status,
                               );
                         const done = orderRank >= idx;
+                        const isCurrent =
+                          trackLookupResult.status !== 'cancelled' &&
+                          trackLookupResult.status !== 'completed' &&
+                          orderRank === idx;
+                        const stepLabel =
+                          step === 'requested'
+                            ? t.requested
+                            : step === 'confirmed'
+                              ? t.confirmed
+                              : step === 'out-for-delivery'
+                                ? t.outForDelivery
+                                : t.completed;
                         return (
-                          <View key={`lk-${step}`} style={styles.trackerStepRow}>
-                            <View style={[styles.trackerDot, done && styles.trackerDotActive]} />
-                            <Text style={[styles.trackerStepText, done && styles.trackerStepTextActive]}>
-                              {step === 'requested'
-                                ? t.requested
-                                : step === 'confirmed'
-                                  ? t.confirmed
-                                  : step === 'out-for-delivery'
-                                    ? t.outForDelivery
-                                    : t.completed}
-                            </Text>
-                          </View>
+                          <TrackerStepRow
+                            key={`lk-${step}`}
+                            label={stepLabel}
+                            done={done}
+                            isCurrent={isCurrent}
+                          />
                         );
                       },
                     )}
@@ -9885,6 +11449,7 @@ export default function App() {
                 </View>
               )}
             </ScrollView>
+            </View>
           </View>
         </Modal>
       </View>
@@ -12089,6 +13654,116 @@ const styles = StyleSheet.create({
     borderColor: COLORS.line,
     padding: 18,
   },
+  sheetOverlay: {
+    flex: 1,
+    backgroundColor: 'rgba(17, 17, 17, 0.65)',
+    justifyContent: 'flex-end',
+  },
+  cameraSheetCard: {
+    backgroundColor: COLORS.white,
+    borderTopLeftRadius: 16,
+    borderTopRightRadius: 16,
+    borderWidth: 1,
+    borderColor: COLORS.line,
+    borderBottomWidth: 0,
+    overflow: 'hidden',
+    shadowColor: '#000',
+    shadowOffset: { width: 0, height: -3 },
+    shadowOpacity: 0.15,
+    shadowRadius: 8,
+    elevation: 8,
+  },
+  cameraSheetHeader: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    justifyContent: 'space-between',
+    paddingHorizontal: 16,
+    paddingVertical: 14,
+    borderBottomWidth: 1,
+    borderBottomColor: COLORS.line,
+    backgroundColor: COLORS.white,
+  },
+  cameraSheetHeaderLeft: {
+    flexDirection: 'row',
+    alignItems: 'center',
+    gap: 10,
+    flex: 1,
+    marginRight: 10,
+  },
+  cameraBadgeIcon: {
+    width: 34,
+    height: 34,
+    backgroundColor: COLORS.ink,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 2,
+  },
+  cameraBadgeIconText: {
+    fontSize: 16,
+  },
+  cameraSheetTitle: {
+    fontSize: 15,
+    fontWeight: '700',
+    color: COLORS.ink,
+    letterSpacing: -0.2,
+  },
+  cameraSheetSubtitle: {
+    fontSize: 11,
+    color: COLORS.muted,
+    marginTop: 2,
+    lineHeight: 15,
+  },
+  sheetCloseButton: {
+    width: 36,
+    height: 36,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    backgroundColor: COLORS.white,
+    alignItems: 'center',
+    justifyContent: 'center',
+    borderRadius: 2,
+  },
+  sheetCloseText: {
+    fontSize: 20,
+    fontWeight: '400',
+    color: COLORS.ink,
+    lineHeight: 22,
+  },
+  cameraSheetActionRow: {
+    flexDirection: 'row',
+    gap: 10,
+    marginBottom: 14,
+  },
+  cameraPrimaryBtn: {
+    flex: 1,
+    minHeight: 44,
+    backgroundColor: COLORS.ink,
+    borderRadius: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  cameraPrimaryBtnText: {
+    color: COLORS.white,
+    fontSize: 12,
+    fontWeight: '700',
+  },
+  cameraSecondaryBtn: {
+    flex: 1,
+    minHeight: 44,
+    backgroundColor: COLORS.white,
+    borderWidth: 1,
+    borderColor: COLORS.lineStrong,
+    borderRadius: 2,
+    alignItems: 'center',
+    justifyContent: 'center',
+    paddingHorizontal: 12,
+  },
+  cameraSecondaryBtnText: {
+    color: COLORS.ink,
+    fontSize: 12,
+    fontWeight: '700',
+  },
   compareColsRow: { flexDirection: 'row', gap: 10, marginBottom: 12 },
   compareColCard: {
     flex: 1,
@@ -12135,10 +13810,20 @@ const styles = StyleSheet.create({
   reviewItemBox: { paddingVertical: 9, borderTopWidth: 1, borderTopColor: COLORS.line, marginTop: 6 },
   trackerStepsWrap: { marginTop: 14, gap: 10 },
   trackerStepRow: { flexDirection: 'row', alignItems: 'center', gap: 10 },
+  trackerDotWrap: { width: 16, height: 16, alignItems: 'center', justifyContent: 'center' },
+  trackerDotPulseRing: {
+    position: 'absolute',
+    width: 12,
+    height: 12,
+    borderRadius: 6,
+    backgroundColor: COLORS.crimson,
+  },
   trackerDot: { width: 12, height: 12, borderRadius: 6, backgroundColor: COLORS.line },
   trackerDotActive: { backgroundColor: COLORS.ink },
+  trackerDotCurrent: { backgroundColor: COLORS.crimson },
   trackerStepText: { color: COLORS.muted, fontSize: 13, fontWeight: '600' },
   trackerStepTextActive: { color: COLORS.ink, fontWeight: '800' },
+  trackerStepTextCurrent: { color: COLORS.crimson },
   kpiRow: { flexDirection: 'row', gap: 8, marginBottom: 12 },
   kpiGrid: {
     flexDirection: 'row',

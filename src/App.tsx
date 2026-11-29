@@ -32,6 +32,7 @@ import expoAppSource from '../expo/App.tsx?raw';
 import handoffGuideSource from '../HANDOFF_SETUP.md?raw';
 import {
   ADDIS_SUBCITIES,
+  AppNotification,
   AuthUser,
   BELIKA_SHOP_COORDS,
   BranchDepartment,
@@ -41,6 +42,7 @@ import {
   colorSwatchHex,
   computeDistanceKm,
   COPY,
+  createDefaultBankAccounts,
   CustomerProfile,
   DEFAULT_BRANCHES,
   DEFAULT_CATEGORIES,
@@ -51,6 +53,7 @@ import {
   Department,
   estimateAddisDeliveryFee,
   FREE_DELIVERY_THRESHOLD,
+  getActivePaymentMethods,
   getContextualSizes,
   HERO_PROMO_SLIDES,
   Language,
@@ -93,6 +96,66 @@ import belikaLogoTransparent from './assets/belika_logo_transparent.png';
 type CustomerView = 'shop' | 'wishlist' | 'cart' | 'staff';
 
 const CATALOG_SEED_FLAG = 'belika:v4:catalog-seeded';
+const BRANCHES_MIGRATION_FLAG = 'belika:v5:branches-megenagna';
+
+function mergeServerProducts(serverProducts: Product[]): Product[] {
+  const defaultsById = new Map(DEFAULT_PRODUCTS.map((p) => [p.id, p]));
+  return serverProducts.map((p) => {
+    const def = defaultsById.get(p.id);
+    if (!def) return p;
+    return {
+      ...p,
+      images: p.images && p.images.length > 0 ? p.images : def.images,
+      imageLabels: p.imageLabels && p.imageLabels.length > 0 ? p.imageLabels : def.imageLabels,
+      imageLabelsAm:
+        p.imageLabelsAm && p.imageLabelsAm.length > 0 ? p.imageLabelsAm : def.imageLabelsAm,
+    };
+  });
+}
+
+function normalizeBranchMap(
+  raw: Partial<Record<BranchDepartment, Partial<BranchInfo>>> | null | undefined,
+): Record<BranchDepartment, BranchInfo> {
+  const depts: BranchDepartment[] = ['Women', 'Men', 'Kids'];
+  const out = {} as Record<BranchDepartment, BranchInfo>;
+  for (const dep of depts) {
+    const def = DEFAULT_BRANCHES[dep];
+    const inc = raw?.[dep];
+    const defaultBanks = createDefaultBankAccounts();
+    const mergedBanks = { ...defaultBanks, ...(inc?.bankAccounts ?? {}) };
+    if (inc?.cbeAccount !== undefined && inc?.bankAccounts?.cbe === undefined) {
+      mergedBanks.cbe = inc.cbeAccount;
+    }
+    out[dep] = {
+      ...def,
+      ...(inc ?? {}),
+      department: dep,
+      coords: inc?.coords?.lat && inc?.coords?.lng ? inc.coords : def.coords,
+      tiktokUrl: typeof inc?.tiktokUrl === 'string' ? inc.tiktokUrl.trim() : def.tiktokUrl,
+      bankAccounts: mergedBanks,
+      cbeAccount: typeof mergedBanks.cbe === 'string' ? mergedBanks.cbe : def.cbeAccount,
+    };
+  }
+  return out;
+}
+
+function loadInitialBranches(): Record<BranchDepartment, BranchInfo> {
+  try {
+    const migrated = window.localStorage.getItem(BRANCHES_MIGRATION_FLAG);
+    if (!migrated) {
+      window.localStorage.setItem(BRANCHES_MIGRATION_FLAG, '1');
+      window.localStorage.setItem(STORAGE_KEYS.branches, JSON.stringify(DEFAULT_BRANCHES));
+      return DEFAULT_BRANCHES;
+    }
+  } catch {
+    // Ignore storage access errors
+  }
+  const stored = safeLoad<Record<BranchDepartment, BranchInfo>>(
+    STORAGE_KEYS.branches,
+    DEFAULT_BRANCHES,
+  );
+  return normalizeBranchMap(stored);
+}
 
 function safeLoad<T>(key: string, fallback: T): T {
   try {
@@ -186,8 +249,8 @@ export default function App() {
   const [customerProfile, setCustomerProfile] = useState<CustomerProfile>(() =>
     safeLoad<CustomerProfile>(STORAGE_KEYS.profile, { name: '', phone: '' }),
   );
-  const [branches, setBranches] = useState<Record<BranchDepartment, BranchInfo>>(() =>
-    safeLoad<Record<BranchDepartment, BranchInfo>>(STORAGE_KEYS.branches, DEFAULT_BRANCHES),
+  const [branches, setBranches] = useState<Record<BranchDepartment, BranchInfo>>(
+    loadInitialBranches,
   );
   const [supportMessages, setSupportMessages] = useState<SupportMessage[]>(() =>
     safeLoad<SupportMessage[]>(STORAGE_KEYS.supportMessages, []),
@@ -196,9 +259,14 @@ export default function App() {
   // Role-based Auth State
   const [authToken, setAuthToken] = useState<string>('');
   const [currentUser, setCurrentUser] = useState<AuthUser | null>(null);
-  const [authStatus, setAuthStatus] = useState<{ hasOwner: boolean; passcodeRequired: boolean }>({
+  const [authStatus, setAuthStatus] = useState<{
+    hasOwner: boolean;
+    passcodeRequired: boolean;
+    chapaConfigured?: boolean;
+  }>({
     hasOwner: false,
     passcodeRequired: false,
+    chapaConfigured: false,
   });
   const [showAuthModal, setShowAuthModal] = useState(false);
   const [authMode, setAuthMode] = useState<'signin' | 'signup' | 'claim-owner'>('signin');
@@ -209,6 +277,18 @@ export default function App() {
   const [authPasscode, setAuthPasscode] = useState('');
   const [authLoading, setAuthLoading] = useState(false);
   const [authError, setAuthError] = useState<string | null>(null);
+  const [showOtpStep, setShowOtpStep] = useState(false);
+  const [otpCode, setOtpCode] = useState('');
+  const [pendingOtpEmail, setPendingOtpEmail] = useState('');
+  const [devOtpHint, setDevOtpHint] = useState<string | null>(null);
+  const [resetStep, setResetStep] = useState<'request' | 'verify' | null>(null);
+  const [resetIdentifier, setResetIdentifier] = useState('');
+  const [resetEmail, setResetEmail] = useState('');
+  const [resetCode, setResetCode] = useState('');
+  const [resetNewPassword, setResetNewPassword] = useState('');
+  const [devResetHint, setDevResetHint] = useState<string | null>(null);
+  const [notifications, setNotifications] = useState<AppNotification[]>([]);
+  const [unreadNotificationCount, setUnreadNotificationCount] = useState(0);
 
   // Interactive Storefront & Modals State
   const [activeHeroIdx, setActiveHeroIdx] = useState(0);
@@ -294,6 +374,7 @@ export default function App() {
   const [orderNotice, setOrderNotice] = useState<{ type: 'success' | 'error'; text: string } | null>(
     null,
   );
+  const [submittingOrder, setSubmittingOrder] = useState(false);
   const [toast, setToast] = useState<string | null>(null);
   const [showExpoModal, setShowExpoModal] = useState(false);
   const [downloadTab, setDownloadTab] = useState<'expo' | 'handoff'>('expo');
@@ -305,6 +386,15 @@ export default function App() {
   const flashRailRef = useRef<HTMLDivElement>(null);
   const t = COPY[language];
   const isStaffUser = currentUser?.role === 'merchant' || currentUser?.role === 'owner';
+
+  const buildAuthHeaders = (includeJson = false): Record<string, string> => {
+    const headers: Record<string, string> = {
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (includeJson) headers['Content-Type'] = 'application/json';
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    return headers;
+  };
 
   const scrollToCatalog = () => {
     catalogRef.current?.scrollIntoView({ behavior: 'smooth' });
@@ -343,7 +433,7 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (data?.branches) {
-          setBranches((prev) => ({ ...prev, ...data.branches }));
+          setBranches(normalizeBranchMap(data.branches));
         }
       })
       .catch(() => {});
@@ -352,13 +442,22 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.products) && data.products.length > 0) {
-          setProducts(data.products as Product[]);
+          setProducts(mergeServerProducts(data.products as Product[]));
         }
       })
       .catch(() => {});
 
-    if (authToken) {
-      fetch('/api/orders', { headers: { Authorization: `Bearer ${authToken}` } })
+    fetch('/api/promos')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.promos)) {
+          setPromos(data.promos as PromoCode[]);
+        }
+      })
+      .catch(() => {});
+
+    if (currentUser) {
+      fetch('/api/orders', { credentials: 'include', headers: buildAuthHeaders() })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (Array.isArray(data?.orders)) {
@@ -371,10 +470,20 @@ export default function App() {
           }
         })
         .catch(() => {});
+
+      fetch('/api/notifications', { credentials: 'include', headers: buildAuthHeaders() })
+        .then((res) => (res.ok ? res.json() : null))
+        .then((data) => {
+          if (Array.isArray(data?.notifications)) {
+            setNotifications(data.notifications as AppNotification[]);
+            setUnreadNotificationCount(Number(data.unreadCount) || 0);
+          }
+        })
+        .catch(() => {});
     }
 
-    if (authToken && isStaffUser) {
-      fetch('/api/support', { headers: { Authorization: `Bearer ${authToken}` } })
+    if (isStaffUser) {
+      fetch('/api/support', { credentials: 'include', headers: buildAuthHeaders() })
         .then((res) => (res.ok ? res.json() : null))
         .then((data) => {
           if (Array.isArray(data?.messages)) {
@@ -397,7 +506,7 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && data?.branches) {
-          setBranches((prev) => ({ ...prev, ...data.branches }));
+          setBranches(normalizeBranchMap(data.branches));
         }
       })
       .catch(() => {});
@@ -406,7 +515,16 @@ export default function App() {
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (active && Array.isArray(data?.products) && data.products.length > 0) {
-          setProducts(data.products as Product[]);
+          setProducts(mergeServerProducts(data.products as Product[]));
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/promos')
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && Array.isArray(data?.promos)) {
+          setPromos(data.promos as PromoCode[]);
         }
       })
       .catch(() => {});
@@ -418,7 +536,21 @@ export default function App() {
           setAuthStatus({
             hasOwner: Boolean(data.hasOwner),
             passcodeRequired: Boolean(data.passcodeRequired),
+            chapaConfigured: Boolean(data.chapaConfigured),
           });
+        }
+      })
+      .catch(() => {});
+
+    fetch('/api/auth/me', { credentials: 'include' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (active && data?.user) {
+          const restored = data.user as AuthUser;
+          setCurrentUser(restored);
+          if (restored.name) setCustomerName((prev) => prev || restored.name);
+          if (restored.phone) setCustomerPhone((prev) => prev || restored.phone || '');
+          if (restored.email) setCustomerEmail((prev) => prev || restored.email || '');
         }
       })
       .catch(() => {});
@@ -429,8 +561,11 @@ export default function App() {
   }, []);
 
   useEffect(() => {
-    if (!authToken) return;
-    fetch('/api/orders', { headers: { Authorization: `Bearer ${authToken}` } })
+    if (!currentUser) return;
+    const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+
+    fetch('/api/orders', { credentials: 'include', headers })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.orders)) {
@@ -444,8 +579,18 @@ export default function App() {
       })
       .catch(() => {});
 
+    fetch('/api/notifications', { credentials: 'include', headers })
+      .then((res) => (res.ok ? res.json() : null))
+      .then((data) => {
+        if (Array.isArray(data?.notifications)) {
+          setNotifications(data.notifications as AppNotification[]);
+          setUnreadNotificationCount(Number(data.unreadCount) || 0);
+        }
+      })
+      .catch(() => {});
+
     if (!isStaffUser) return;
-    fetch('/api/support', { headers: { Authorization: `Bearer ${authToken}` } })
+    fetch('/api/support', { credentials: 'include', headers })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (Array.isArray(data?.messages)) {
@@ -453,7 +598,7 @@ export default function App() {
         }
       })
       .catch(() => {});
-  }, [authToken, isStaffUser]);
+  }, [currentUser, authToken, isStaffUser]);
 
   useEffect(() => {
     try {
@@ -466,7 +611,8 @@ export default function App() {
         JSON.stringify(recentlyViewedIds),
       );
       window.localStorage.setItem(STORAGE_KEYS.cart, JSON.stringify(cartItems));
-      window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(orders));
+      const slimOrders = orders.map(({ paymentProofImage: _proof, ...rest }) => rest);
+      window.localStorage.setItem(STORAGE_KEYS.orders, JSON.stringify(slimOrders));
       window.localStorage.setItem(STORAGE_KEYS.movements, JSON.stringify(movements));
       window.localStorage.setItem(
         STORAGE_KEYS.telegramCandidates,
@@ -557,8 +703,14 @@ export default function App() {
     try {
       setDownloadingZip(filename);
       setToast(`Preparing ${filename}...`);
-      const res = await fetch(endpoint);
-      if (!res.ok) throw new Error(`Download failed (HTTP ${res.status})`);
+      const res = await fetch(endpoint, {
+        credentials: 'include',
+        headers: buildAuthHeaders(),
+      });
+      if (!res.ok) {
+        const data = await res.json().catch(() => ({}));
+        throw new Error(data?.error || `Download failed (HTTP ${res.status})`);
+      }
       const blob = await res.blob();
       const url = URL.createObjectURL(blob);
       const link = document.createElement('a');
@@ -1103,15 +1255,31 @@ export default function App() {
   };
 
   const syncProductsToServer = (nextProducts: Product[]) => {
-    if (!authToken || !isStaffUser) return;
+    if (!isStaffUser) return;
     fetch('/api/admin/products', {
       method: 'PUT',
-      headers: {
-        'Content-Type': 'application/json',
-        Authorization: `Bearer ${authToken}`,
-      },
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
       body: JSON.stringify({ products: nextProducts }),
     }).catch(() => {});
+  };
+
+  const syncPromosToServer = (nextPromos: PromoCode[]) => {
+    if (!isStaffUser) return;
+    fetch('/api/admin/promos', {
+      method: 'PUT',
+      credentials: 'include',
+      headers: buildAuthHeaders(true),
+      body: JSON.stringify({ promos: nextPromos }),
+    }).catch(() => {});
+  };
+
+  const handleStaffSetPromos: React.Dispatch<React.SetStateAction<PromoCode[]>> = (updater) => {
+    setPromos((current) => {
+      const next = typeof updater === 'function' ? updater(current) : updater;
+      syncPromosToServer(next);
+      return next;
+    });
   };
 
   const handleStaffSetProducts: React.Dispatch<React.SetStateAction<Product[]>> = (updater) => {
@@ -1173,9 +1341,30 @@ export default function App() {
     if (user.phone && !customerPhone) setCustomerPhone(user.phone);
     if (user.email && !customerEmail) setCustomerEmail(user.email);
     setShowAuthModal(false);
+    setShowOtpStep(false);
+    setOtpCode('');
+    setDevOtpHint(null);
+    setPendingOtpEmail('');
     setAuthPassword('');
     setAuthPasscode('');
     setAuthError(null);
+
+    setNotifications((prev) => [
+      {
+        id: `welcome-${Date.now()}`,
+        userId: user.id,
+        contact: user.identifier,
+        title: language === 'en' ? `Welcome to Belika, ${user.name}!` : `እንኳን ደህና መጡ ${user.name}!`,
+        titleAm: `እንኳን ደህና መጡ ${user.name}!`,
+        body: language === 'en' ? 'Your account is active. Explore Addis flagship boutiques and new drops.' : 'መለያዎ ገብቷል። አዳዲስ ምርቶችን ያስሱ።',
+        bodyAm: 'መለያዎ ገብቷል። አዳዲስ ምርቶችን ያስሱ።',
+        kind: 'system',
+        isRead: false,
+        createdAt: new Date().toISOString(),
+      },
+      ...prev,
+    ]);
+
     if (user.role === 'merchant' || user.role === 'owner') {
       setView('staff');
       setToast(
@@ -1207,8 +1396,52 @@ export default function App() {
       );
       return;
     }
+
+    const parseJsonOrProxyError = async (res: Response) => {
+      const rawText = await res.text();
+      if (rawText.trim().startsWith('<')) {
+        throw new Error(
+          language === 'en'
+            ? 'Preview session refreshed or server restarted. Please reload the Preview tab and try again.'
+            : 'የገጹ ግንኙነት ታድሷል። እባክዎ ገጹን እንደገና ጭነው (Reload) ይሞክሩ።',
+        );
+      }
+      try {
+        return JSON.parse(rawText) as Record<string, any>;
+      } catch {
+        throw new Error('Unexpected response from server. Please reload and try again.');
+      }
+    };
+
+    const emailInput = authIdentifier.trim().toLowerCase();
+    const isEmailRegistration = (authMode === 'signup' || authMode === 'claim-owner') && emailInput.includes('@');
+
     setAuthLoading(true);
     try {
+      if (isEmailRegistration && !showOtpStep) {
+        const res = await fetch('/api/auth/send-otp', {
+          method: 'POST',
+          credentials: 'include',
+          headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+          body: JSON.stringify({
+            email: emailInput,
+            name: authName.trim() || (authMode === 'claim-owner' ? 'Belika Owner' : 'Customer'),
+            identifier: emailInput,
+            password: authPassword,
+            isOwner: authMode === 'claim-owner',
+            passcode: authMode === 'claim-owner' ? authPasscode.trim() || undefined : undefined,
+          }),
+        });
+        const data = await parseJsonOrProxyError(res);
+        if (!res.ok) {
+          throw new Error(data?.error || 'Failed to send verification code.');
+        }
+        setPendingOtpEmail(emailInput);
+        if (data?.devCode) setDevOtpHint(data.devCode);
+        setShowOtpStep(true);
+        return;
+      }
+
       const endpoint =
         authMode === 'claim-owner'
           ? '/api/auth/claim-owner'
@@ -1235,10 +1468,11 @@ export default function App() {
               };
       const res = await fetch(endpoint, {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
         body: JSON.stringify(payload),
       });
-      const data = await res.json();
+      const data = await parseJsonOrProxyError(res);
       if (!res.ok) {
         throw new Error(data?.error || 'Authentication failed.');
       }
@@ -1253,15 +1487,178 @@ export default function App() {
     }
   };
 
-  const handleSignOut = async () => {
-    if (authToken) {
-      fetch('/api/auth/logout', {
+  const handleVerifyOtp = async () => {
+    setAuthError(null);
+    const cleanCode = otpCode.trim();
+    if (!cleanCode || cleanCode.length !== 6) {
+      setAuthError(
+        language === 'en'
+          ? 'Enter the 6-digit verification code sent to your email.'
+          : 'የ6 አሃዝ ማረጋገጫ ኮድ ያስገቡ።',
+      );
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const res = await fetch('/api/auth/verify-and-register', {
         method: 'POST',
-        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({
+          email: pendingOtpEmail,
+          code: cleanCode,
+        }),
+      });
+      const rawText = await res.text();
+      if (rawText.trim().startsWith('<')) {
+        throw new Error(
+          language === 'en'
+            ? 'Preview session refreshed or server restarted. Please reload the Preview tab and try again.'
+            : 'የገጹ ግንኙነት ታድሷል። እባክዎ ገጹን እንደገና ጭነው (Reload) ይሞክሩ።',
+        );
+      }
+      const data = JSON.parse(rawText) as { user?: AuthUser; token?: string; error?: string };
+      if (!res.ok || !data.user || !data.token) {
+        throw new Error(data?.error || 'Failed to verify code.');
+      }
+      if (data.user.role === 'owner') {
+        setAuthStatus((prev) => ({ ...prev, hasOwner: true }));
+      }
+      applyAuthenticatedUser(data.user, data.token);
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Verification failed.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleCancelOtp = () => {
+    setShowOtpStep(false);
+    setOtpCode('');
+    setDevOtpHint(null);
+    setAuthError(null);
+  };
+
+  const handleStartForgotPassword = () => {
+    setAuthError(null);
+    setResetIdentifier(authIdentifier);
+    setResetCode('');
+    setResetNewPassword('');
+    setDevResetHint(null);
+    setResetStep('request');
+  };
+
+  const handleRequestResetOtp = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    const clean = resetIdentifier.trim();
+    if (!clean) {
+      setAuthError(
+        language === 'en'
+          ? 'Enter your registered email or phone number.'
+          : 'የተመዘገበ ኢሜይል ወይም ስልክ ያስገቡ።',
+      );
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const res = await fetch('/api/auth/forgot-password', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ identifier: clean }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Could not send password reset code.');
+      }
+      setResetEmail(data.email || clean);
+      setDevResetHint(data.devCode || null);
+      setResetStep('verify');
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Password reset failed.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleCompleteResetPassword = async (e: React.FormEvent) => {
+    e.preventDefault();
+    setAuthError(null);
+    if (resetCode.trim().length !== 6 || resetNewPassword.length < 6) {
+      setAuthError(
+        language === 'en'
+          ? 'Enter the 6-digit code and a new password (6+ chars).'
+          : 'የ6 አሃዝ ኮድ እና አዲስ የይለፍ ቃል (6+) ያስገቡ።',
+      );
+      return;
+    }
+    setAuthLoading(true);
+    try {
+      const res = await fetch('/api/auth/reset-password', {
+        method: 'POST',
+        credentials: 'include',
+        headers: { 'Content-Type': 'application/json', 'X-Requested-With': 'XMLHttpRequest' },
+        body: JSON.stringify({
+          email: resetEmail,
+          code: resetCode.trim(),
+          newPassword: resetNewPassword,
+        }),
+      });
+      const data = await res.json();
+      if (!res.ok) {
+        throw new Error(data?.error || 'Failed to reset password.');
+      }
+      setResetStep(null);
+      setResetCode('');
+      setResetNewPassword('');
+      setDevResetHint(null);
+      applyAuthenticatedUser(data.user, data.token);
+      setToast(
+        language === 'en'
+          ? 'Password updated and signed in!'
+          : 'የይለፍ ቃል ተቀይሯል!',
+      );
+    } catch (err) {
+      setAuthError(err instanceof Error ? err.message : 'Password reset failed.');
+    } finally {
+      setAuthLoading(false);
+    }
+  };
+
+  const handleCancelReset = () => {
+    setResetStep(null);
+    setResetCode('');
+    setResetNewPassword('');
+    setDevResetHint(null);
+    setAuthError(null);
+  };
+
+  const handleMarkNotificationsRead = (id?: string) => {
+    setNotifications((prev) => {
+      const next = prev.map((n) => (!id || n.id === id ? { ...n, isRead: true } : n));
+      setUnreadNotificationCount(next.filter((n) => !n.isRead).length);
+      return next;
+    });
+    if (currentUser) {
+      fetch('/api/notifications/read', {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify(id ? { id } : {}),
       }).catch(() => {});
     }
+  };
+
+  const handleSignOut = async () => {
+    fetch('/api/auth/logout', {
+      method: 'POST',
+      credentials: 'include',
+      headers: buildAuthHeaders(),
+    }).catch(() => {});
     setAuthToken('');
     setCurrentUser(null);
+    setNotifications([]);
+    setUnreadNotificationCount(0);
     if (view === 'staff') setView('shop');
     setToast(language === 'en' ? 'Signed out' : 'ወጥተዋል');
   };
@@ -1269,20 +1666,22 @@ export default function App() {
   const handleSaveBranches = async (
     next: Record<BranchDepartment, BranchInfo>,
   ): Promise<{ ok: boolean; error?: string }> => {
-    setBranches(next);
-    if (!authToken) return { ok: true };
+    const normalized = normalizeBranchMap(next);
+    setBranches(normalized);
+    if (!isStaffUser) return { ok: true };
     try {
       const res = await fetch('/api/admin/branches', {
         method: 'PUT',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ branches: next }),
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({ branches: normalized }),
       });
+      const data = await res.json().catch(() => ({}));
       if (!res.ok) {
-        const data = await res.json().catch(() => ({}));
         return { ok: false, error: data?.error || 'Could not sync branch settings.' };
+      }
+      if (data?.branches) {
+        setBranches(normalizeBranchMap(data.branches));
       }
       setToast(
         language === 'en' ? 'Branch contacts & addresses updated' : 'የቅርንጫፍ አድራሻ ተቀምጧል',
@@ -1309,7 +1708,8 @@ export default function App() {
       };
       const res = await fetch('/api/support', {
         method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify(payload),
       });
       const data = await res.json().catch(() => ({}));
@@ -1340,14 +1740,12 @@ export default function App() {
     setSupportMessages((prev) =>
       prev.map((m) => (m.id === id ? { ...m, reply, status } : m)),
     );
-    if (!authToken) return { ok: true };
+    if (!isStaffUser) return { ok: true };
     try {
       await fetch(`/api/support/${id}`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
         body: JSON.stringify({ reply, status }),
       });
       return { ok: true };
@@ -1413,7 +1811,7 @@ export default function App() {
     const file = event.target.files?.[0];
     if (!file) return;
     try {
-      const dataUrl = await fileToOptimizedDataUrl(file, 900, 0.78);
+      const dataUrl = await fileToOptimizedDataUrl(file, 760, 0.65);
       setPaymentProofImage(dataUrl);
       setToast(
         language === 'en' ? 'Payment screenshot attached' : 'የክፍያ ማረጋገጫ ፎቶ ተያይዟል',
@@ -1431,9 +1829,9 @@ export default function App() {
     setEstimatedDeliveryFee(loc.estimatedFeeEtb);
   };
 
-  const handleRequestOrder = (event: React.FormEvent) => {
+  const handleRequestOrder = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!cartItems.length) return;
+    if (!cartItems.length || submittingOrder) return;
     if (!currentUser) {
       setOrderNotice({
         type: 'error',
@@ -1482,9 +1880,9 @@ export default function App() {
       });
     }
 
-    const order: StoreOrder = {
-      id: `BL-${Date.now().toString().slice(-6)}`,
-      userId: currentUser.id,
+    const idempotencyKey = `ord-${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
+    const orderPayload = {
+      idempotencyKey,
       customerName: customerName.trim(),
       customerPhone: customerPhone.trim(),
       customerEmail: customerEmail.trim() || currentUser.email,
@@ -1499,7 +1897,6 @@ export default function App() {
       paymentReference: paymentReference.trim() || undefined,
       paymentProofImage: paymentMethod !== 'cod' ? paymentProofImage || undefined : undefined,
       promoCode: activePromo?.code,
-      discountAmount: promoDiscountAmount > 0 ? promoDiscountAmount : undefined,
       deliveryAddress: fulfillment === 'delivery' ? deliveryAddress.trim() : undefined,
       deliveryLandmark:
         fulfillment === 'delivery' && deliveryLandmark.trim()
@@ -1508,130 +1905,199 @@ export default function App() {
       deliveryCoords: fulfillment === 'delivery' ? deliveryCoords : undefined,
       deliveryZone: fulfillment === 'delivery' ? deliveryZone : undefined,
       deliveryDistanceKm: fulfillment === 'delivery' ? deliveryDistanceKm : undefined,
-      estimatedDeliveryFee: effectiveDeliveryFee > 0 ? effectiveDeliveryFee : undefined,
       items: cartItems.map((item) => ({ ...item })),
-      subtotal: cartSubtotal,
-      total: orderTotalWithDelivery,
-      status: 'requested',
-      createdAt: new Date().toISOString(),
     };
-    setOrders((current) => [order, ...current]);
-    setCartItems([]);
-    setAppliedPromoCode(null);
-    setPromoInput('');
-    setPaymentReference('');
-    setPaymentProofImage(null);
-    setTrackingOrder(order);
-    setOrderNotice({
-      type: 'success',
-      text: `${order.id} — ${t.orderSaved}`,
-    });
 
-    if (authToken) {
-      fetch('/api/orders', {
+    setSubmittingOrder(true);
+    setOrderNotice(null);
+    try {
+      const res = await fetch('/api/orders', {
         method: 'POST',
+        credentials: 'include',
         headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
+          ...buildAuthHeaders(true),
+          'Idempotency-Key': idempotencyKey,
         },
-        body: JSON.stringify(order),
-      })
-        .then((res) => (res.ok ? res.json() : null))
-        .then((data) => {
-          if (data?.order?.id) {
-            setOrders((current) =>
-              current.map((o) => (o.id === order.id ? (data.order as StoreOrder) : o)),
-            );
-          }
-        })
-        .catch(() => {});
+        body: JSON.stringify(orderPayload),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.order) {
+        setOrderNotice({
+          type: 'error',
+          text:
+            data?.error ||
+            (language === 'en'
+              ? 'Could not place order. Please check your details and try again.'
+              : 'ትዕዛዝ ማስገባት አልተቻለም። እባክዎ ደግመው ይሞክሩ።'),
+        });
+        return;
+      }
+
+      const savedOrder = data.order as StoreOrder;
+      setOrders((current) => [savedOrder, ...current.filter((o) => o.id !== savedOrder.id)]);
+      setCartItems([]);
+      setAppliedPromoCode(null);
+      setPromoInput('');
+      setPaymentReference('');
+      setPaymentProofImage(null);
+      setTrackingOrder(savedOrder);
+      setOrderNotice({
+        type: 'success',
+        text: `${savedOrder.id} — ${t.orderSaved}`,
+      });
+    } catch {
+      setOrderNotice({
+        type: 'error',
+        text:
+          language === 'en'
+            ? 'Network error while submitting your order. Your bag was preserved.'
+            : 'የኔትወርክ ችግር ተፈጥሯል። ቦርሳዎ እንደተጠበቀ ነው።',
+      });
+    } finally {
+      setSubmittingOrder(false);
     }
   };
 
-  const handleUpdateOrderStatus = (orderId: string, nextStatus: OrderStatus) => {
-    const order = orders.find((item) => item.id === orderId);
-    if (!order) return { ok: false };
-    if (nextStatus === 'confirmed' && order.status === 'requested') {
-      const enoughStock = order.items.every((line) => {
-        const product = products.find((item) => item.id === line.productId);
-        const variant = product?.variants?.find((item) => item.id === line.variantId);
-        return Boolean(variant && variant.stock >= line.quantity);
+  const handlePaymentDecision = async (
+    orderId: string,
+    decision: 'verified' | 'rejected',
+  ): Promise<{ ok: boolean; message?: string }> => {
+    if (!isStaffUser) {
+      return { ok: false, message: 'Merchant or Owner session required.' };
+    }
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/payment-decision`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({ decision }),
       });
-      if (!enoughStock) {
-        return { ok: false, message: t.stockError };
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.order) {
+        return { ok: false, message: data?.error || 'Could not update payment status.' };
       }
-      setProducts((current) => {
-        const next = current.map((product) => ({
-          ...product,
-          variants: product.variants?.map((variant) => {
-            const line = order.items.find(
-              (item) => item.productId === product.id && item.variantId === variant.id,
-            );
-            return line ? { ...variant, stock: variant.stock - line.quantity } : variant;
-          }),
-        }));
-        syncProductsToServer(next);
-        return next;
-      });
-      setMovements((current) =>
-        [
-          ...order.items.map((line) => ({
-            id: `move-${Date.now()}-${line.id}`,
-            productId: line.productId,
-            variantId: line.variantId,
-            kind: 'order' as const,
-            quantity: -line.quantity,
-            createdAt: new Date().toISOString(),
-          })),
-          ...current,
-        ].slice(0, 200),
+      const updatedOrder = data.order as StoreOrder;
+      setOrders((current) =>
+        current.map((item) => (item.id === orderId ? updatedOrder : item)),
       );
-    } else if (nextStatus === 'cancelled' && order.status === 'confirmed') {
-      setProducts((current) => {
-        const next = current.map((product) => ({
-          ...product,
-          variants: product.variants?.map((variant) => {
-            const line = order.items.find(
-              (item) => item.productId === product.id && item.variantId === variant.id,
-            );
-            return line ? { ...variant, stock: variant.stock + line.quantity } : variant;
-          }),
-        }));
-        syncProductsToServer(next);
-        return next;
-      });
-      setMovements((current) =>
-        [
-          ...order.items.map((line) => ({
-            id: `return-${Date.now()}-${line.id}`,
-            productId: line.productId,
-            variantId: line.variantId,
-            kind: 'return' as const,
-            quantity: line.quantity,
-            createdAt: new Date().toISOString(),
-          })),
-          ...current,
-        ].slice(0, 200),
-      );
+      return {
+        ok: true,
+        message:
+          decision === 'verified'
+            ? `Payment confirmed for Order ${orderId}.`
+            : `Payment rejected for Order ${orderId}.`,
+      };
+    } catch {
+      return { ok: false, message: 'Network error updating payment status.' };
     }
-    setOrders((current) =>
-      current.map((item) =>
-        item.id === orderId
-          ? { ...item, status: nextStatus, statusUpdatedAt: new Date().toISOString() }
-          : item,
-      ),
-    );
-    if (authToken && isStaffUser) {
-      fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
+  };
+
+  const handleUpdateOrderStatus = async (
+    orderId: string,
+    nextStatus: OrderStatus,
+    meta?: { riderName?: string; riderPhone?: string; reason?: string },
+  ): Promise<{ ok: boolean; message?: string }> => {
+    const order = orders.find((item) => item.id === orderId);
+    if (!order) return { ok: false, message: 'Order not found.' };
+
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/status`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
-        body: JSON.stringify({ status: nextStatus }),
-      }).catch(() => {});
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({
+          status: nextStatus,
+          deliveryRiderName: meta?.riderName,
+          deliveryRiderPhone: meta?.riderPhone,
+          cancellationReason: meta?.reason,
+        }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.order) {
+        return { ok: false, message: data?.error || t.stockError };
+      }
+
+      const updatedOrder = data.order as StoreOrder;
+      if (Array.isArray(data.products) && data.products.length > 0) {
+        setProducts(mergeServerProducts(data.products as Product[]));
+      }
+
+      if (nextStatus === 'confirmed' && order.status === 'requested') {
+        setMovements((current) =>
+          [
+            ...order.items.map((line) => ({
+              id: `move-${Date.now()}-${line.id}`,
+              productId: line.productId,
+              variantId: line.variantId,
+              kind: 'order' as const,
+              quantity: -line.quantity,
+              createdAt: new Date().toISOString(),
+            })),
+            ...current,
+          ].slice(0, 200),
+        );
+      } else if (
+        nextStatus === 'cancelled' &&
+        (order.status === 'confirmed' || order.status === 'out-for-delivery')
+      ) {
+        setMovements((current) =>
+          [
+            ...order.items.map((line) => ({
+              id: `return-${Date.now()}-${line.id}`,
+              productId: line.productId,
+              variantId: line.variantId,
+              kind: 'return' as const,
+              quantity: line.quantity,
+              createdAt: new Date().toISOString(),
+            })),
+            ...current,
+          ].slice(0, 200),
+        );
+      }
+
+      setOrders((current) =>
+        current.map((item) => (item.id === orderId ? updatedOrder : item)),
+      );
+      return { ok: true };
+    } catch {
+      return { ok: false, message: 'Network error updating order status.' };
     }
-    return { ok: true };
+  };
+
+  const handleCustomerCancelOrder = async (orderId: string, reason?: string) => {
+    const order = orders.find((o) => o.id === orderId);
+    if (!order) return { ok: false, message: 'Order not found' };
+
+    try {
+      const res = await fetch(`/api/orders/${encodeURIComponent(orderId)}/cancel`, {
+        method: 'POST',
+        credentials: 'include',
+        headers: buildAuthHeaders(true),
+        body: JSON.stringify({ reason: reason || 'Customer requested cancellation' }),
+      });
+      const data = await res.json().catch(() => ({}));
+      if (!res.ok || !data?.order) {
+        const msg = data?.error || 'Could not cancel this order.';
+        setToast(msg);
+        return { ok: false, message: msg };
+      }
+
+      const cancelledOrder = data.order as StoreOrder;
+      if (Array.isArray(data.products) && data.products.length > 0) {
+        setProducts(mergeServerProducts(data.products as Product[]));
+      }
+
+      setOrders((current) =>
+        current.map((item) => (item.id === orderId ? cancelledOrder : item)),
+      );
+
+      setToast(language === 'en' ? `Order ${orderId} cancelled.` : `ትዕዛዝ ${orderId} ተሰርዟል።`);
+      return { ok: true };
+    } catch {
+      const msg = 'Network error cancelling order.';
+      setToast(msg);
+      return { ok: false, message: msg };
+    }
   };
 
   const similarProducts = useMemo(() => {
@@ -1656,7 +2122,7 @@ export default function App() {
   const renderOrderStepper = (status: OrderStatus) => {
     if (status === 'cancelled') {
       return (
-        <div className="mt-2 bg-[#FDF2F2] px-3 py-1.5 text-xs font-semibold text-[#C83228]">
+        <div className="mt-2 bg-[#FDF2F2] px-3 py-1.5 text-xs font-semibold text-[#C83228] transition-all">
           {t.cancelled}
         </div>
       );
@@ -1672,24 +2138,40 @@ export default function App() {
       steps.findIndex((s) => s.id === status),
     );
     return (
-      <div className="mt-3 grid grid-cols-4 gap-1.5">
-        {steps.map((step, idx) => {
-          const done = idx <= currentIndex;
-          return (
-            <div key={step.id} className="space-y-1">
-              <div
-                className={`h-1 w-full ${done ? 'bg-[#111111]' : 'bg-[#E6E6E2]'}`}
-              />
-              <p
-                className={`truncate text-[10px] font-semibold ${
-                  done ? 'text-[#111111]' : 'text-[#8E8E89]'
-                }`}
-              >
-                {step.label}
-              </p>
-            </div>
-          );
-        })}
+      <div className="mt-3 space-y-2">
+        <div className="grid grid-cols-4 gap-1.5">
+          {steps.map((step, idx) => {
+            const done = idx <= currentIndex;
+            const isCurrent = idx === currentIndex;
+            return (
+              <div key={step.id} className="space-y-1.5">
+                <div className="relative flex items-center">
+                  <div
+                    className={`h-2 w-full transition-all duration-500 ${
+                      done ? 'bg-[#111111]' : 'bg-[#E6E6E2]'
+                    }`}
+                  />
+                  <div
+                    className={`absolute right-1/2 translate-x-1/2 flex h-5 w-5 items-center justify-center rounded-full text-[10px] font-bold transition-all duration-300 transform ${
+                      done
+                        ? 'bg-[#111111] text-white scale-100 shadow-md'
+                        : 'bg-[#E6E6E2] text-[#666664] scale-90'
+                    } ${isCurrent ? 'ring-4 ring-[#C83228]/30 scale-110 animate-pulse' : ''}`}
+                  >
+                    {idx < currentIndex ? '✓' : idx + 1}
+                  </div>
+                </div>
+                <p
+                  className={`truncate text-center text-[10px] font-semibold transition-colors duration-300 ${
+                    done ? 'text-[#111111]' : 'text-[#8E8E89]'
+                  }`}
+                >
+                  {step.label}
+                </p>
+              </div>
+            );
+          })}
+        </div>
       </div>
     );
   };
@@ -1701,7 +2183,13 @@ export default function App() {
   const pad2 = (n: number) => String(n).padStart(2, '0');
 
   return (
-    <WaitlistProvider products={products} language={language} onNotifyToast={setToast}>
+    <WaitlistProvider
+      products={products}
+      language={language}
+      isStaffUser={isStaffUser}
+      authToken={authToken}
+      onNotifyToast={setToast}
+    >
       <div className="min-h-screen bg-white pb-16 text-[#111111] md:pb-0">
       {/* Slim Dismissible Announcement Bar */}
       {showAnnouncement && (
@@ -1840,10 +2328,11 @@ export default function App() {
               onClick={() => {
                 setAuthMode('signin');
                 setAuthError(null);
+                setResetStep(null);
                 setShowAuthModal(true);
               }}
               aria-label="Account"
-              className="hidden h-9 items-center gap-1.5 border border-[#DCDCD7] bg-white px-3 text-xs font-semibold text-[#111111] whitespace-nowrap shrink-0 hover:border-[#111111] sm:inline-flex"
+              className="relative hidden h-9 items-center gap-1.5 border border-[#DCDCD7] bg-white px-3 text-xs font-semibold text-[#111111] whitespace-nowrap shrink-0 hover:border-[#111111] sm:inline-flex"
             >
               <User className="h-3.5 w-3.5" />
               <span className="max-w-[100px] truncate">
@@ -1853,6 +2342,11 @@ export default function App() {
                     ? 'Sign In'
                     : 'ግባ'}
               </span>
+              {unreadNotificationCount > 0 && (
+                <span className="ml-0.5 inline-flex h-4 min-w-[16px] items-center justify-center rounded-full bg-[#C83228] px-1 text-[10px] font-bold text-white tabular-nums">
+                  {unreadNotificationCount}
+                </span>
+              )}
             </button>
 
             <button
@@ -2290,8 +2784,8 @@ export default function App() {
                       </span>
                     </p>
                     <p className="text-[10px] leading-tight text-[#666664] sm:text-[11px]">
-                      <span className="sm:hidden">Bole · Olympia · Meg.</span>
-                      <span className="hidden sm:inline">Bole · Olympia · Megenagna</span>
+                      <span className="sm:hidden">Megenagna · Genet Ctr.</span>
+                      <span className="hidden sm:inline">Megenagna · Genet Center 2F</span>
                     </p>
                   </div>
                 </div>
@@ -2299,7 +2793,11 @@ export default function App() {
                   <ShieldCheck className="h-4 w-4 shrink-0 text-[#111111]" />
                   <div className="min-w-0">
                     <p className="text-[11px] leading-snug font-semibold text-[#111111] sm:text-xs">
-                      Telebirr · CBE · COD
+                      {getActivePaymentMethods(activeBranchInfo, language)
+                        .filter((m) => m.id !== 'cod')
+                        .map((m) => m.shortLabel)
+                        .concat(['COD'])
+                        .join(' · ')}
                     </p>
                     <p className="text-[10px] leading-tight text-[#666664] sm:text-[11px]">
                       {language === 'en' ? 'Pay your preferred way' : 'በመረጡት መንገድ ይክፈሉ'}
@@ -2876,6 +3374,8 @@ export default function App() {
         <CheckoutView
           language={language}
           currentUser={currentUser}
+          authToken={authToken}
+          submittingOrder={submittingOrder}
           cartItems={cartItems}
           cartCount={cartCount}
           cartSubtotal={cartSubtotal}
@@ -2909,6 +3409,7 @@ export default function App() {
           paymentMethod={paymentMethod}
           paymentReference={paymentReference}
           paymentProofImage={paymentProofImage}
+          chapaConfigured={Boolean(authStatus.chapaConfigured)}
           onBackToShop={() => setView('shop')}
           onChangeQty={changeCartQuantity}
           onRemoveItem={removeCartItem}
@@ -2965,7 +3466,7 @@ export default function App() {
           categories={categories}
           setCategories={setCategories}
           promos={promos}
-          setPromos={setPromos}
+          setPromos={handleStaffSetPromos}
           branches={branches}
           onSaveBranches={handleSaveBranches}
           orders={orders}
@@ -2975,6 +3476,7 @@ export default function App() {
           telegramCandidates={telegramCandidates}
           setTelegramCandidates={setTelegramCandidates}
           onUpdateOrderStatus={handleUpdateOrderStatus}
+          onVerifyOrderPayment={handlePaymentDecision}
           onAdjustStock={handleAdjustStock}
           onBackToShop={() => setView('shop')}
         />
@@ -2982,14 +3484,14 @@ export default function App() {
 
       {/* Editorial Storefront Footer */}
       {view !== 'staff' && (
-        <footer className="border-t border-[#E6E6E2] bg-[#111111] pb-24 text-white md:pb-0">
+        <footer className="border-t border-[#E3DFD8] bg-[#0B0B0A] pb-24 text-white md:pb-0">
           <div className="mx-auto grid max-w-[1440px] gap-8 px-4 py-12 sm:grid-cols-2 sm:px-6 lg:grid-cols-4 lg:px-8">
             <div>
               <button
                 type="button"
                 onClick={handleRefreshToHome}
                 aria-label="Belika Home"
-                className="inline-flex items-center focus-visible:outline-2 focus-visible:outline-white"
+                className="inline-flex items-center focus-visible:outline-2 focus-visible:outline-[#C5A059]"
               >
                 <img
                   src={belikaLogoTransparent}
@@ -3002,234 +3504,158 @@ export default function App() {
               </p>
               <div className="mt-4 flex flex-wrap gap-2">
                 <a
-                  href={branches[department === 'All' ? 'Women' : department].mapsUrl}
+                  href={department === 'All' ? 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022' : branches[department].mapsUrl}
                   target="_blank"
                   rel="noreferrer"
-                  className="inline-flex items-center gap-1.5 border border-white/20 px-3 py-1.5 text-[11px] font-semibold text-white transition hover:border-white"
+                  className="inline-flex items-center gap-1.5 border border-[#C5A059]/40 px-2.5 py-1 text-[11px] font-medium text-white transition hover:border-[#C5A059] bg-[#C5A059]/10"
                 >
-                  <MapPin className="h-3 w-3" />
-                  <span>{language === 'en' ? 'Addis Boutiques' : 'የአዲስ አበባ መደብሮች'}</span>
+                  <MapPin className="h-3 w-3 text-[#C5A059]" />
+                  <span>{language === 'en' ? 'Megenagna · Genet Commercial Center' : 'መገናኛ · ገነት ኮሜርሻል ሴንተር'}</span>
                 </a>
               </div>
             </div>
 
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-[#8E8E89]">
-                {t.departments}
+              <p className="text-[11px] font-medium uppercase tracking-widest text-[#C5A059]">
+                {department === 'All' ? (language === 'en' ? 'Flagship Branches' : 'ዋና መደብሮች') : t.departments}
               </p>
-              <ul className="mt-3 space-y-2 text-xs text-[#D4D4D0]">
-                {(['Women', 'Men', 'Kids'] as BranchDepartment[]).map((dep) => (
-                  <li key={`ftr-${dep}`}>
+              {department === 'All' ? (
+                <ul className="mt-3 space-y-2 text-xs text-[#D4D4D0]">
+                  <li>
                     <button
                       type="button"
-                      onClick={() => {
-                        setView('shop');
-                        setDepartment(dep);
-                        setSelectedCategory('All');
-                        scrollToCatalog();
-                      }}
-                      className="text-left hover:text-white"
+                      onClick={() => { setView('shop'); setDepartment('Women'); setSelectedCategory('All'); scrollToCatalog(); }}
+                      className="text-left hover:text-[#C5A059] transition"
                     >
-                      {departmentLabel(dep)} · {branches[dep].address}
+                      <strong className="text-white font-medium">Belika Women</strong> · Megenagna 2nd Fl
                     </button>
                   </li>
-                ))}
-              </ul>
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => { setView('shop'); setDepartment('Men'); setSelectedCategory('All'); scrollToCatalog(); }}
+                      className="text-left hover:text-[#C5A059] transition"
+                    >
+                      <strong className="text-white font-medium">Belika Man</strong> · Megenagna 2nd Fl
+                    </button>
+                  </li>
+                  <li>
+                    <button
+                      type="button"
+                      onClick={() => { setView('shop'); setDepartment('Kids'); setSelectedCategory('All'); scrollToCatalog(); }}
+                      className="text-left hover:text-[#C5A059] transition"
+                    >
+                      <strong className="text-white font-medium">Belika Kids</strong> · Megenagna 2nd Fl
+                    </button>
+                  </li>
+                </ul>
+              ) : (
+                <div className="mt-3 space-y-1.5 text-xs text-[#D4D4D0]">
+                  <p className="font-medium text-white">{branches[department].title}</p>
+                  <p className="text-[#B5B5B0] text-[11px]">{branches[department].address}</p>
+                  <p className="text-[11px] text-[#C5A059]">{branches[department].hours}</p>
+                  <div className="pt-1 flex flex-col gap-0.5 text-[11px] text-[#B5B5B0]">
+                    <span>Sales: <span className="text-white font-mono">{branches[department].salesPhone}</span></span>
+                    <span>Support: <span className="text-white font-mono">{branches[department].supportPhone}</span></span>
+                  </div>
+                </div>
+              )}
             </div>
 
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-[#8E8E89]">
-                {language === 'en' ? 'Social Media' : 'ማህበራዊ ሚዲያ'}
+              <p className="text-[11px] font-medium uppercase tracking-widest text-[#C5A059]">
+                {language === 'en' ? 'Telegram Channels' : 'ቴሌግራም ቻናሎች'}
               </p>
               <p className="mt-2 text-xs text-[#B5B5B0]">
                 {language === 'en'
-                  ? 'Daily drops, restock alerts & styling reels.'
-                  : 'አዳዲስ ምርቶችን እና የፋሽን ቪዲዮዎችን በየቀኑ ይከታተሉ።'}
+                  ? 'Daily drops, restocks & direct updates.'
+                  : 'አዳዲስ ምርቶች እና ዕቃዎች በቴሌግራም።'}
               </p>
-              <div className="mt-3 space-y-2">
-                <a
-                  href={branches[department === 'All' ? 'Women' : department].telegramChannel}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="group flex items-center justify-between border border-white/20 px-3 py-2 text-xs transition hover:border-white hover:bg-white/5"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span className="flex h-6 w-6 items-center justify-center bg-white/10 text-white">
-                      <Send className="h-3.5 w-3.5" />
-                    </span>
-                    <span>
-                      <span className="block font-semibold text-white">Telegram</span>
-                      <span className="block text-[10px] text-[#B5B5B0]">
-                        {language === 'en'
-                          ? `${department === 'All' ? 'Women' : department} channel & restocks`
-                          : 'አዳዲስ ዕቃዎች በቴሌግራም'}
-                      </span>
-                    </span>
-                  </span>
-                  <ExternalLink className="h-3.5 w-3.5 text-[#8E8E89] transition group-hover:text-white" />
-                </a>
-
-                <a
-                  href={branches[department === 'All' ? 'Women' : department].tiktokUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="group flex items-center justify-between border border-white/20 px-3 py-2 text-xs transition hover:border-white hover:bg-white/5"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span className="flex h-6 w-6 items-center justify-center bg-white/10 text-white">
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 24 24"
-                        fill="currentColor"
-                        className="h-3.5 w-3.5"
-                      >
-                        <path d="M19.59 6.69a4.83 4.83 0 0 1-3.77-4.25V2h-3.45v13.67a2.89 2.89 0 0 1-5.2 1.74 2.89 2.89 0 0 1 2.31-4.64c.298 0 .595.048.88.14V9.4a6.33 6.33 0 0 0-1-.08A6.34 6.34 0 0 0 5 20.1a6.34 6.34 0 0 0 10.86-4.43v-7a8.16 8.16 0 0 0 4.77 1.52v-3.4a4.85 4.85 0 0 1-1.04-.1z" />
-                      </svg>
-                    </span>
-                    <span>
-                      <span className="block font-semibold text-white">TikTok</span>
-                      <span className="block text-[10px] text-[#B5B5B0]">
-                        {department === 'Men'
-                          ? '@belika.man'
-                          : department === 'Kids'
-                            ? '@belika.kids'
-                            : '@belika.women'}
-                      </span>
-                    </span>
-                  </span>
-                  <ExternalLink className="h-3.5 w-3.5 text-[#8E8E89] transition group-hover:text-white" />
-                </a>
-
-                <a
-                  href="https://www.instagram.com/belika.store/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="group flex items-center justify-between border border-white/20 px-3 py-2 text-xs transition hover:border-white hover:bg-white/5"
-                >
-                  <span className="flex items-center gap-2.5">
-                    <span className="flex h-6 w-6 items-center justify-center bg-white/10 text-white">
-                      <svg
-                        aria-hidden="true"
-                        viewBox="0 0 24 24"
-                        fill="none"
-                        stroke="currentColor"
-                        strokeWidth="2"
-                        strokeLinecap="round"
-                        strokeLinejoin="round"
-                        className="h-3.5 w-3.5"
-                      >
-                        <rect width="20" height="20" x="2" y="2" rx="5" ry="5" />
-                        <path d="M16 11.37A4 4 0 1 1 12.63 8 4 4 0 0 1 16 11.37z" />
-                        <line x1="17.5" x2="17.51" y1="6.5" y2="6.5" />
-                      </svg>
-                    </span>
-                    <span>
-                      <span className="block font-semibold text-white">Instagram</span>
-                      <span className="block text-[10px] text-[#B5B5B0]">@belika.store</span>
-                    </span>
-                  </span>
-                  <ExternalLink className="h-3.5 w-3.5 text-[#8E8E89] transition group-hover:text-white" />
-                </a>
-              </div>
-              <div className="mt-2.5 flex flex-wrap items-center gap-x-3 gap-y-1 text-[11px] text-[#8E8E89]">
-                <span>{language === 'en' ? 'Telegram:' : 'ቴሌግራም:'}</span>
-                {(['Women', 'Men', 'Kids'] as BranchDepartment[]).map((dep) => (
-                  <a
-                    key={`social-tg-${dep}`}
-                    href={branches[dep].telegramChannel}
-                    target="_blank"
-                    rel="noreferrer"
-                    className="underline decoration-white/25 underline-offset-2 transition hover:text-white"
-                  >
-                    {departmentLabel(dep)}
+              <div className="mt-3 space-y-1.5 text-xs">
+                {department === 'All' ? (
+                  <ul className="space-y-1.5 text-xs text-[#D4D4D0]">
+                    <li>
+                      <a href="https://t.me/belikawomen" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 hover:text-[#C5A059] transition">
+                        <Send className="h-3 w-3 text-[#C5A059]" />
+                        <span>Belika Women (<span className="font-mono text-[11px]">@belikawomen</span>)</span>
+                      </a>
+                    </li>
+                    <li>
+                      <a href="https://t.me/belikaman" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 hover:text-[#C5A059] transition">
+                        <Send className="h-3 w-3 text-[#C5A059]" />
+                        <span>Belika Man (<span className="font-mono text-[11px]">@belikaman</span>)</span>
+                      </a>
+                    </li>
+                    <li>
+                      <a href="https://t.me/belikakids" target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 hover:text-[#C5A059] transition">
+                        <Send className="h-3 w-3 text-[#C5A059]" />
+                        <span>Belika Kids (<span className="font-mono text-[11px]">@belikakids</span>)</span>
+                      </a>
+                    </li>
+                  </ul>
+                ) : (
+                  <a href={branches[department].telegramChannel} target="_blank" rel="noreferrer" className="inline-flex items-center gap-1.5 hover:text-[#C5A059] transition">
+                    <Send className="h-3 w-3 text-[#C5A059]" />
+                    <span>{branches[department].title} (<span className="font-mono text-[11px]">{branches[department].telegramChannel}</span>)</span>
                   </a>
-                ))}
+                )}
               </div>
             </div>
 
             <div>
-              <p className="text-[11px] font-bold uppercase tracking-widest text-[#8E8E89]">
-                {language === 'en' ? 'Client Services & Mobile' : 'አገልግሎቶች'}
+              <p className="text-[11px] font-medium uppercase tracking-widest text-[#C5A059]">
+                {language === 'en' ? 'Client Services & Payment' : 'አገልግሎቶች እና ክፍያ'}
               </p>
               <div className="mt-3 flex flex-wrap gap-2">
                 <button
                   type="button"
-                  onClick={() => {
-                    setSupportOrderId(undefined);
-                    setShowSupportModal(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 border border-white/25 px-3 py-2 text-xs font-semibold text-white hover:border-white"
+                  onClick={() => { setSupportOrderId(undefined); setShowSupportModal(true); }}
+                  className="inline-flex items-center gap-1.5 border border-white/20 px-2.5 py-1.5 text-[11px] font-medium text-white hover:border-[#C5A059]"
                 >
-                  <MessageCircle className="h-3.5 w-3.5" />
-                  <span>{language === 'en' ? 'Customer Support' : 'የደንበኛ ድጋፍ'}</span>
+                  <MessageCircle className="h-3 w-3 text-[#C5A059]" />
+                  <span>{language === 'en' ? 'Support' : 'ድጋፍ'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setTrackLookupOrderId(undefined);
-                    setShowTrackLookupModal(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 border border-white/25 px-3 py-2 text-xs font-semibold text-white hover:border-white"
+                  onClick={() => { setTrackLookupOrderId(undefined); setShowTrackLookupModal(true); }}
+                  className="inline-flex items-center gap-1.5 border border-white/20 px-2.5 py-1.5 text-[11px] font-medium text-white hover:border-[#C5A059]"
                 >
-                  <PackageSearch className="h-3.5 w-3.5" />
-                  <span>{language === 'en' ? 'Track Order' : 'ትዕዛዝ ተከታተል'}</span>
+                  <PackageSearch className="h-3 w-3 text-[#C5A059]" />
+                  <span>{language === 'en' ? 'Track' : 'ተከታተል'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setAuthMode('signin');
-                    setShowAuthModal(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 border border-white/25 px-3 py-2 text-xs font-semibold text-white hover:border-white"
+                  onClick={() => { setAuthMode('signin'); setShowAuthModal(true); }}
+                  className="inline-flex items-center gap-1.5 border border-white/20 px-2.5 py-1.5 text-[11px] font-medium text-white hover:border-[#C5A059]"
                 >
-                  <User className="h-3.5 w-3.5" />
-                  <span>{currentUser ? currentUser.name : 'Account / Staff'}</span>
+                  <User className="h-3 w-3 text-[#C5A059]" />
+                  <span>{currentUser ? currentUser.name : 'Account'}</span>
                 </button>
                 <button
                   type="button"
-                  onClick={() => {
-                    setDownloadTab('expo');
-                    setShowExpoModal(true);
-                  }}
-                  className="inline-flex items-center gap-1.5 bg-[#C83228] px-3 py-2 text-xs font-semibold text-white hover:bg-[#AA271E]"
+                  onClick={() => { setDownloadTab('expo'); setShowExpoModal(true); }}
+                  className="inline-flex items-center gap-1.5 bg-[#C5A059] px-2.5 py-1.5 text-[11px] font-medium text-[#0B0B0A] hover:bg-[#D4AF37]"
                 >
-                  <Download className="h-3.5 w-3.5" />
-                  <span>Expo App / Export ZIP</span>
+                  <Download className="h-3 w-3" />
+                  <span>Expo App</span>
                 </button>
+              </div>
+              <div className="mt-3 rounded border border-white/10 bg-white/5 p-2 text-[11px] text-[#B5B5B0]">
+                <p className="font-medium text-white">Payments</p>
+                <p className="mt-0.5">Telebirr: <span className="text-[#C5A059] font-mono">0917229698</span> | BOA: <span className="text-[#C5A059] font-mono">150114877</span></p>
               </div>
             </div>
           </div>
 
           <div className="border-t border-white/10">
-            <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-2 px-4 py-4 text-[11px] text-[#8E8E89] sm:flex-row sm:items-center sm:px-6 lg:px-8">
+            <div className="mx-auto flex max-w-[1440px] flex-col items-start justify-between gap-2 px-4 py-3 text-[11px] text-[#8E8E89] sm:flex-row sm:items-center sm:px-6 lg:px-8">
               <p>
-                © {new Date().getFullYear()} Belika Online Store · Addis Ababa
+                © {new Date().getFullYear()} Belika Online Store · Megenagna Genet Commercial Center
               </p>
-              <div className="flex items-center gap-4">
-                <a
-                  href={branches[department === 'All' ? 'Women' : department].telegramChannel}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="transition hover:text-white"
-                >
-                  Telegram
-                </a>
-                <a
-                  href={branches[department === 'All' ? 'Women' : department].tiktokUrl}
-                  target="_blank"
-                  rel="noreferrer"
-                  className="transition hover:text-white"
-                >
-                  TikTok
-                </a>
-                <a
-                  href="https://www.instagram.com/belika.store/"
-                  target="_blank"
-                  rel="noreferrer"
-                  className="transition hover:text-white"
-                >
-                  Instagram
-                </a>
+              <div className="flex items-center gap-3">
+                <a href="https://t.me/belikawomen" target="_blank" rel="noreferrer" className="transition hover:text-white">Women TG</a>
+                <a href="https://t.me/belikaman" target="_blank" rel="noreferrer" className="transition hover:text-white">Man TG</a>
+                <a href="https://t.me/belikakids" target="_blank" rel="noreferrer" className="transition hover:text-white">Kids TG</a>
               </div>
             </div>
           </div>
@@ -3377,11 +3803,15 @@ export default function App() {
             setShowCategoryDrawer(false);
             setAuthMode('signin');
             setAuthError(null);
+            setResetStep(null);
             setShowAuthModal(true);
           }}
-          className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-[#787874]"
+          className="relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-semibold text-[#787874]"
         >
           <User className="h-4 w-4" />
+          {unreadNotificationCount > 0 && (
+            <span className="absolute top-1.5 right-4 h-2 w-2 rounded-full bg-[#C83228]" />
+          )}
           <span className="max-w-[54px] truncate">
             {currentUser ? currentUser.name.split(' ')[0] : language === 'en' ? 'Account' : 'መለያ'}
           </span>
@@ -3514,6 +3944,7 @@ export default function App() {
         products={products}
         telegramUrl={activeBranchInfo.telegramSupport || activeBranchInfo.telegramChannel}
         onClose={() => setTrackingOrder(null)}
+        onCancelOrder={handleCustomerCancelOrder}
         onMessageSupport={(orderId) => {
           setTrackingOrder(null);
           setSupportOrderId(orderId);
@@ -3533,6 +3964,7 @@ export default function App() {
         initialOrderId={trackLookupOrderId}
         telegramUrl={activeBranchInfo.telegramSupport || activeBranchInfo.telegramChannel}
         onClose={() => setShowTrackLookupModal(false)}
+        onCancelOrder={handleCustomerCancelOrder}
         onMessageSupport={(orderId) => {
           setSupportOrderId(orderId);
           setSupportTopic(`Order ${orderId}`);
@@ -3560,10 +3992,57 @@ export default function App() {
         authError={authError}
         ordersCount={orders.length}
         favoritesCount={favorites.length}
-        onClose={() => setShowAuthModal(false)}
+        orders={orders}
+        products={products}
+        onCancelOrder={handleCustomerCancelOrder}
+        orderStatusLabel={orderStatusLabel}
+        renderOrderStepper={renderOrderStepper}
+        onMessageSupport={(orderId) => {
+          setShowAuthModal(false);
+          setSupportOrderId(orderId);
+          setSupportTopic(orderId ? `Order ${orderId}` : 'Customer Support');
+          setShowSupportModal(true);
+        }}
+        showOtpStep={showOtpStep}
+        otpCode={otpCode}
+        pendingOtpEmail={pendingOtpEmail}
+        devOtpHint={devOtpHint}
+        resetStep={resetStep}
+        resetIdentifier={resetIdentifier}
+        resetEmail={resetEmail}
+        resetCode={resetCode}
+        resetNewPassword={resetNewPassword}
+        devResetHint={devResetHint}
+        notifications={notifications}
+        unreadNotificationCount={unreadNotificationCount}
+        onSetOtpCode={setOtpCode}
+        onVerifyOtp={handleVerifyOtp}
+        onCancelOtp={handleCancelOtp}
+        onStartForgotPassword={handleStartForgotPassword}
+        onSetResetIdentifier={setResetIdentifier}
+        onSetResetCode={setResetCode}
+        onSetResetNewPassword={setResetNewPassword}
+        onRequestResetOtp={handleRequestResetOtp}
+        onCompleteResetPassword={handleCompleteResetPassword}
+        onCancelReset={handleCancelReset}
+        onMarkNotificationsRead={handleMarkNotificationsRead}
+        onClose={() => {
+          setShowAuthModal(false);
+          setShowOtpStep(false);
+          setOtpCode('');
+          setDevOtpHint(null);
+          setResetStep(null);
+          setResetCode('');
+          setResetNewPassword('');
+          setDevResetHint(null);
+        }}
         onSetAuthMode={(mode) => {
           setAuthMode(mode);
           setAuthError(null);
+          setShowOtpStep(false);
+          setOtpCode('');
+          setDevOtpHint(null);
+          setResetStep(null);
         }}
         onSetAuthName={setAuthName}
         onSetAuthIdentifier={setAuthIdentifier}

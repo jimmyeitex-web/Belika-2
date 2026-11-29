@@ -3,20 +3,25 @@
 @theme {
   --font-display: "Cormorant Garamond", Georgia, serif;
   --font-sans: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
+  --color-obsidian: #0B0B0A;
+  --color-gold: #C5A059;
+  --color-gold-hover: #D4AF37;
+  --color-sand: #F7F5F0;
+  --color-stone-border: #E3DFD8;
 }
 
 @layer base {
   html {
-    background-color: #FFFFFF;
-    color: #111111;
+    background-color: #FAFAFA;
+    color: #121210;
     font-family: "Plus Jakarta Sans", system-ui, -apple-system, sans-serif;
     -webkit-font-smoothing: antialiased;
     scroll-behavior: smooth;
   }
 
   body {
-    background-color: #FFFFFF;
-    color: #111111;
+    background-color: #FAFAFA;
+    color: #121210;
   }
 
   .tabular-nums {

@@ -51,9 +51,49 @@ export type BranchDepartment = Exclude<Department, 'All'>;
 export type Language = 'en' | 'am';
 export type SortOption = 'featured' | 'price-asc' | 'price-desc' | 'rating' | 'newest' | 'bestselling';
 export type PriceBand = 'all' | 'under-2500' | '2500-5000' | 'over-5000';
-export type PaymentMethod = 'cod' | 'telebirr' | 'cbe';
+export type EthiopianBankId =
+  | 'boa'
+  | 'cbe'
+  | 'awash'
+  | 'dashen'
+  | 'wegagen'
+  | 'hibret'
+  | 'zemen'
+  | 'nib'
+  | 'coop'
+  | 'bunna'
+  | 'enat'
+  | 'berhan'
+  | 'oromia'
+  | 'abay'
+  | 'amhara';
+
+export type PaymentMethod = 'cod' | 'telebirr' | 'chapa' | EthiopianBankId;
 export type DeliveryProvider = 'mela' | 'addis-courier' | 'regional-parcel' | 'pickup';
 export type UserRole = 'customer' | 'merchant' | 'owner';
+
+export const ETHIOPIAN_BANKS: Array<{
+  id: EthiopianBankId;
+  shortName: string;
+  name: string;
+  nameAm: string;
+}> = [
+  { id: 'boa', shortName: 'BOA', name: 'Bank of Abyssinia (BOA)', nameAm: 'አቢሲኒያ ባንክ (BOA)' },
+  { id: 'cbe', shortName: 'CBE', name: 'Commercial Bank of Ethiopia (CBE)', nameAm: 'የኢትዮጵያ ንግድ ባንክ (CBE)' },
+  { id: 'awash', shortName: 'Awash', name: 'Awash Bank', nameAm: 'አዋሽ ባንክ' },
+  { id: 'dashen', shortName: 'Dashen', name: 'Dashen Bank', nameAm: 'ዳሽን ባንክ' },
+  { id: 'wegagen', shortName: 'Wegagen', name: 'Wegagen Bank', nameAm: 'ወጋገን ባንክ' },
+  { id: 'hibret', shortName: 'Hibret', name: 'Hibret Bank', nameAm: 'ህብረት ባንክ' },
+  { id: 'zemen', shortName: 'Zemen', name: 'Zemen Bank', nameAm: 'ዘመን ባንክ' },
+  { id: 'nib', shortName: 'Nib', name: 'Nib International Bank', nameAm: 'ንብ ባንክ' },
+  { id: 'coop', shortName: 'Coop', name: 'Cooperative Bank of Oromia', nameAm: 'የኦሮሚያ ህብረት ስራ ባንክ' },
+  { id: 'bunna', shortName: 'Bunna', name: 'Bunna Bank', nameAm: 'ቡና ባንክ' },
+  { id: 'enat', shortName: 'Enat', name: 'Enat Bank', nameAm: 'እናት ባንክ' },
+  { id: 'berhan', shortName: 'Berhan', name: 'Berhan Bank', nameAm: 'ብርሃን ባንክ' },
+  { id: 'oromia', shortName: 'Oromia', name: 'Oromia Bank', nameAm: 'ኦሮሚያ ባንክ' },
+  { id: 'abay', shortName: 'Abay', name: 'Abay Bank', nameAm: 'አባይ ባንክ' },
+  { id: 'amhara', shortName: 'Amhara', name: 'Amhara Bank', nameAm: 'አማራ ባንክ' },
+];
 
 export type ColorSwatch = {
   name: string;
@@ -80,7 +120,91 @@ export type BranchInfo = {
   hoursAm: string;
   telebirrAccount: string;
   cbeAccount: string;
+  bankAccounts?: Partial<Record<EthiopianBankId, string>>;
 };
+
+export function createDefaultBankAccounts(): Record<EthiopianBankId, string> {
+  return {
+    boa: '150114877',
+    cbe: '',
+    awash: '',
+    dashen: '',
+    wegagen: '',
+    hibret: '',
+    zemen: '',
+    nib: '',
+    coop: '',
+    bunna: '',
+    enat: '',
+    berhan: '',
+    oromia: '',
+    abay: '',
+    amhara: '',
+  };
+}
+
+export function getBankAccountNumber(branch: BranchInfo, bankId: EthiopianBankId): string {
+  const fromMap = (branch.bankAccounts?.[bankId] ?? '').trim();
+  if (fromMap) return fromMap;
+  if (bankId === 'cbe') return (branch.cbeAccount ?? '').trim();
+  return '';
+}
+
+export function getActivePaymentMethods(
+  branch: BranchInfo,
+  language: Language,
+  chapaConfigured = false,
+): Array<{ id: PaymentMethod; shortLabel: string; label: string; account: string }> {
+  const methods: Array<{ id: PaymentMethod; shortLabel: string; label: string; account: string }> = [
+    {
+      id: 'cod',
+      shortLabel: 'COD',
+      label: COPY[language].payCod,
+      account: '',
+    },
+  ];
+  if (chapaConfigured) {
+    methods.push({
+      id: 'chapa',
+      shortLabel: 'Chapa',
+      label: language === 'en' ? 'Chapa (Telebirr / CBE / Cards)' : 'ቻፓ (ቴሌብር / ባንክ)',
+      account: '',
+    });
+  }
+  const telebirr = (branch.telebirrAccount ?? '').trim();
+  if (telebirr) {
+    methods.push({
+      id: 'telebirr',
+      shortLabel: 'Telebirr',
+      label: COPY[language].payTelebirr,
+      account: telebirr,
+    });
+  }
+  for (const bank of ETHIOPIAN_BANKS) {
+    const account = getBankAccountNumber(branch, bank.id);
+    if (account) {
+      methods.push({
+        id: bank.id,
+        shortLabel: bank.shortName,
+        label: language === 'en' ? bank.name : bank.nameAm,
+        account,
+      });
+    }
+  }
+  return methods;
+}
+
+export function formatPaymentMethodLabel(
+  method: string | undefined,
+  language: Language = 'en',
+): string {
+  if (!method || method === 'cod') return COPY[language].payCod;
+  if (method === 'chapa') return language === 'en' ? 'Chapa Online Checkout' : 'ቻፓ ኦንላይን ክፍያ';
+  if (method === 'telebirr') return COPY[language].payTelebirr;
+  const bank = ETHIOPIAN_BANKS.find((b) => b.id === method);
+  if (bank) return language === 'en' ? bank.name : bank.nameAm;
+  return method.toUpperCase();
+}
 
 export type AuthUser = {
   id: string;
@@ -104,6 +228,20 @@ export type SupportMessage = {
   message: string;
   reply?: string;
   status: 'open' | 'resolved';
+  createdAt: string;
+};
+
+export type AppNotification = {
+  id: string;
+  userId?: string;
+  contact?: string;
+  title: string;
+  titleAm: string;
+  body: string;
+  bodyAm: string;
+  kind: 'order' | 'support' | 'waitlist' | 'system';
+  orderId?: string;
+  isRead: boolean;
   createdAt: string;
 };
 
@@ -251,6 +389,13 @@ export type CustomerProfile = {
   preferredFee?: number;
 };
 
+export type PaymentVerificationStatus =
+  | 'cod'
+  | 'pending_merchant_review'
+  | 'gateway_verified'
+  | 'merchant_verified'
+  | 'rejected';
+
 export type StoreOrder = {
   id: string;
   userId?: string;
@@ -264,6 +409,9 @@ export type StoreOrder = {
   paymentMethod?: PaymentMethod;
   paymentReference?: string;
   paymentProofImage?: string;
+  paymentStatus?: PaymentVerificationStatus;
+  paymentVerifiedAt?: string;
+  paymentVerifiedBy?: string;
   promoCode?: string;
   discountAmount?: number;
   deliveryAddress?: string;
@@ -276,6 +424,9 @@ export type StoreOrder = {
   subtotal: number;
   total: number;
   status: OrderStatus;
+  deliveryRiderName?: string;
+  deliveryRiderPhone?: string;
+  cancellationReason?: string;
   createdAt: string;
   statusUpdatedAt?: string;
 };
@@ -336,8 +487,8 @@ export const HERO_IMAGE = heroEditorialImg;
 export const FREE_DELIVERY_THRESHOLD = 5000;
 
 export const BELIKA_SHOP_COORDS: DeliveryCoordinates = {
-  lat: 9.0054,
-  lng: 38.7636, // Bole / Olympia central Addis Ababa
+  lat: 9.0205,
+  lng: 38.8022, // Megenagna · Genet Commercial Center, Addis Ababa
 };
 
 export function computeDistanceKm(c1: DeliveryCoordinates, c2: DeliveryCoordinates): number {
@@ -355,10 +506,7 @@ export function computeDistanceKm(c1: DeliveryCoordinates, c2: DeliveryCoordinat
 }
 
 export function estimateAddisDeliveryFee(distanceKm: number): number {
-  if (distanceKm <= 3) return 130;
-  if (distanceKm <= 6) return 170;
-  if (distanceKm <= 10) return 220;
-  return Math.round(220 + (distanceKm - 10) * 20);
+  return 300;
 }
 
 export const ADDIS_SUBCITIES: Array<{
@@ -428,61 +576,64 @@ export const DEFAULT_BRANCHES: Record<BranchDepartment, BranchInfo> = {
     department: 'Women',
     title: 'Belika Women Boutique',
     titleAm: 'ቤሊካ ሴቶች ቡቲክ',
-    address: 'Bole Medhanialem · Morning Star Mall Area, 2nd Floor',
-    addressAm: 'ቦሌ መድኃኔዓለም · ሞርኒንግ ስታር አካባቢ፣ 2ኛ ፎቅ',
-    landmark: 'Near Bole Medhanialem Church',
-    landmarkAm: 'ቦሌ መድኃኔዓለም ቤተክርስቲያን አጠገብ',
-    salesPhone: '+251 911 24 00 11',
-    supportPhone: '+251 911 24 00 99',
-    telegramChannel: 'https://t.me/a_z0blc',
-    telegramSupport: 'https://t.me/a_z0blc',
-    tiktokUrl: 'https://www.tiktok.com/@belika.women',
-    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=8.9974,38.7868',
-    coords: { lat: 8.9974, lng: 38.7868 },
+    address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+    addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+    landmark: 'Megenagna Square · Genet Commercial Center',
+    landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+    salesPhone: '0917229698',
+    supportPhone: '0916084404',
+    telegramChannel: 'https://t.me/belikawomen',
+    telegramSupport: 'https://t.me/belikawomen',
+    tiktokUrl: '',
+    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
+    coords: { lat: 9.0205, lng: 38.8022 },
     hours: 'Mon–Sat 9:00 AM – 8:00 PM',
     hoursAm: 'ሰኞ–ቅዳሜ 3:00–2:00',
-    telebirrAccount: '0911-240-011',
-    cbeAccount: '1000-2400-11001',
+    telebirrAccount: '0917229698',
+    cbeAccount: '',
+    bankAccounts: createDefaultBankAccounts(),
   },
   Men: {
     department: 'Men',
     title: 'Belika Man Flagship',
     titleAm: 'ቤሊካ ወንዶች መደብር',
-    address: 'Bole Olympia · Dembel City Center Wing, Ground Floor',
-    addressAm: 'ቦሌ ኦሎምፒያ · ደምበል ሲቲ ሴንተር፣ ምድር ቤት',
-    landmark: 'Opposite Olympia Traffic Light',
-    landmarkAm: 'ኦሎምፒያ መብራት ፊት ለፊት',
-    salesPhone: '+251 911 24 00 22',
-    supportPhone: '+251 911 24 00 99',
-    telegramChannel: 'https://t.me/Belika2016',
-    telegramSupport: 'https://t.me/Belika2016',
-    tiktokUrl: 'https://www.tiktok.com/@belika.man',
-    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0054,38.7636',
-    coords: { lat: 9.0054, lng: 38.7636 },
+    address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+    addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+    landmark: 'Megenagna Square · Genet Commercial Center',
+    landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+    salesPhone: '0917229698',
+    supportPhone: '0916084404',
+    telegramChannel: 'https://t.me/belikaman',
+    telegramSupport: 'https://t.me/belikaman',
+    tiktokUrl: '',
+    mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
+    coords: { lat: 9.0205, lng: 38.8022 },
     hours: 'Mon–Sat 9:00 AM – 8:30 PM',
     hoursAm: 'ሰኞ–ቅዳሜ 3:00–2:30',
-    telebirrAccount: '0911-240-022',
-    cbeAccount: '1000-2400-22002',
+    telebirrAccount: '0917229698',
+    cbeAccount: '',
+    bankAccounts: createDefaultBankAccounts(),
   },
   Kids: {
     department: 'Kids',
     title: 'Belika Kids Corner',
     titleAm: 'ቤሊካ ልጆች ክፍል',
-    address: 'Megenagna · Zefmesh Grand Mall, 3rd Floor',
-    addressAm: 'መገናኛ · ዘፍመሽ ግራንድ ሞል፣ 3ኛ ፎቅ',
-    landmark: 'Near Megenagna Square',
-    landmarkAm: 'መገናኛ አደባባይ አጠገብ',
-    salesPhone: '+251 911 24 00 33',
-    supportPhone: '+251 911 24 00 99',
-    telegramChannel: 'https://t.me/KB05q',
-    telegramSupport: 'https://t.me/KB05q',
-    tiktokUrl: 'https://www.tiktok.com/@belika.kids',
+    address: 'Megenagna · Genet Commercial Center, 2nd Floor',
+    addressAm: 'መገናኛ · ገነት ኮሜርሻል ሴንተር፣ 2ኛ ፎቅ',
+    landmark: 'Megenagna Square · Genet Commercial Center',
+    landmarkAm: 'መገናኛ አደባባይ · ገነት ኮሜርሻል ሴንተር',
+    salesPhone: '0917229698',
+    supportPhone: '0916084404',
+    telegramChannel: 'https://t.me/belikakids',
+    telegramSupport: 'https://t.me/belikakids',
+    tiktokUrl: '',
     mapsUrl: 'https://www.google.com/maps/search/?api=1&query=9.0205,38.8022',
     coords: { lat: 9.0205, lng: 38.8022 },
     hours: 'Mon–Sat 9:30 AM – 7:30 PM',
     hoursAm: 'ሰኞ–ቅዳሜ 3:30–1:30',
-    telebirrAccount: '0911-240-033',
-    cbeAccount: '1000-2400-33003',
+    telebirrAccount: '0917229698',
+    cbeAccount: '',
+    bankAccounts: createDefaultBankAccounts(),
   },
 };
 
@@ -1522,11 +1673,11 @@ export const COPY = {
     customerName: 'Full name',
     customerPhone: 'Phone number',
     fulfillment: 'Receiving method',
-    pickup: 'Shop pickup (Bole)',
+    pickup: 'Shop pickup (Megenagna · Genet Commercial Center)',
     delivery: 'Addis delivery',
     deliveryAddress: 'Delivery address / Sub-city & street',
     deliveryLandmark: 'Nearby landmark / floor / gate code',
-    deliveryFeeNote: 'Free Addis delivery on orders ETB 5,000+. Otherwise fee estimates by distance from Belika Bole.',
+    deliveryFeeNote: 'Free Addis delivery on orders ETB 5,000+. Otherwise fee estimates by distance from Belika Megenagna.',
     deliveryAddressRequired: 'Please select or enter a delivery address.',
     orderSummary: 'Order summary',
     submitRequest: 'Place Order',
@@ -1573,7 +1724,7 @@ export const COPY = {
     paymentMethodLabel: 'Payment Method',
     payCod: 'Cash on Delivery / Pickup',
     payTelebirr: 'Telebirr Mobile Money',
-    payCbe: 'CBE Birr / Bank Transfer',
+    payCbe: 'Bank Transfer',
     announcementText: 'Free Addis Ababa delivery on orders ETB 5,000+ · Use code BELIKA10 for 10% off',
   },
   am: {
@@ -1643,11 +1794,11 @@ export const COPY = {
     customerName: 'ሙሉ ስም',
     customerPhone: 'ስልክ ቁጥር',
     fulfillment: 'የመቀበያ መንገድ',
-    pickup: 'ከሱቅ መውሰድ (ቦሌ)',
+    pickup: 'ከሱቅ መውሰድ (መገናኛ · ገነት ኮሜርሻል ሴንተር)',
     delivery: 'አዲስ አበባ ማድረስ',
     deliveryAddress: 'የማድረሻ አድራሻ / ክፍለ ከተማ እና ሰፈር',
     deliveryLandmark: 'የቅርብ ምልክት / ፎቅ / በር',
-    deliveryFeeNote: 'ከ5,000 ብር በላይ ለአዲስ አበባ ማድረስ ነጻ ነው።',
+    deliveryFeeNote: 'ከ5,000 ብር በላይ ለአዲስ አበባ ማድረስ ነጻ ነው። ካልሆነ ከመገናኛ ሱቃችን ርቀት አንጻር ይገመታል።',
     deliveryAddressRequired: 'እባክዎ የማድረሻ አድራሻ ይምረጡ ወይም ያስገቡ።',
     orderSummary: 'የትዕዛዝ ማጠቃለያ',
     submitRequest: 'ትዕዛዝ አስገባ',
@@ -1694,7 +1845,7 @@ export const COPY = {
     paymentMethodLabel: 'የክፍያ ዘዴ',
     payCod: 'በጥሬ ገንዘብ (ሲደርስ / በሱቅ)',
     payTelebirr: 'ቴሌብር (Telebirr)',
-    payCbe: 'ሲቢኢ ብር / ባንክ',
+    payCbe: 'በባንክ ማስተላለፍ',
     announcementText: 'ከ5,000 ብር በላይ ነጻ የአዲስ አበባ ማድረስ · በBELIKA10 10% ቅናሽ ያግኙ',
   },
 };

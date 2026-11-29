@@ -128,6 +128,8 @@ function resolveEntryStock(entry: WaitlistEntry, products: Product[]) {
 interface WaitlistProviderProps {
   products: Product[];
   language: Language;
+  isStaffUser?: boolean;
+  authToken?: string | null;
   onNotifyToast?: (message: string) => void;
   children: React.ReactNode;
 }
@@ -135,15 +137,30 @@ interface WaitlistProviderProps {
 export function WaitlistProvider({
   products,
   language,
+  isStaffUser = false,
+  authToken = null,
   onNotifyToast,
   children,
 }: WaitlistProviderProps) {
   const [waitlist, setWaitlist] = useState<WaitlistEntry[]>(loadWaitlistFromStorage);
   const prevStockMapRef = useRef<Map<string, number> | null>(null);
 
+  const authHeaders = useMemo(() => {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'X-Requested-With': 'XMLHttpRequest',
+    };
+    if (authToken) headers.Authorization = `Bearer ${authToken}`;
+    return headers;
+  }, [authToken]);
+
   useEffect(() => {
+    if (!isStaffUser) return;
     let active = true;
-    fetch('/api/waitlist')
+    fetch('/api/waitlist', {
+      credentials: 'include',
+      headers: authHeaders,
+    })
       .then((res) => (res.ok ? res.json() : null))
       .then((data) => {
         if (!active || !data || !Array.isArray(data.waitlist) || data.waitlist.length === 0) {
@@ -162,7 +179,7 @@ export function WaitlistProvider({
     return () => {
       active = false;
     };
-  }, []);
+  }, [isStaffUser, authHeaders]);
 
   useEffect(() => {
     try {
@@ -212,11 +229,14 @@ export function WaitlistProvider({
         ),
       );
 
-      fetch('/api/waitlist/notify-batch', {
-        method: 'POST',
-        headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ids: Array.from(restockedIds) }),
-      }).catch(() => {});
+      if (isStaffUser) {
+        fetch('/api/waitlist/notify-batch', {
+          method: 'POST',
+          credentials: 'include',
+          headers: authHeaders,
+          body: JSON.stringify({ ids: Array.from(restockedIds) }),
+        }).catch(() => {});
+      }
 
       const first = newlyRestocked[0];
       if (onNotifyToast) {
@@ -229,7 +249,7 @@ export function WaitlistProvider({
         );
       }
     }
-  }, [enrichedWaitlist, language, onNotifyToast]);
+  }, [enrichedWaitlist, language, onNotifyToast, isStaffUser, authHeaders]);
 
   const subscribeToVariant = ({
     productId,
@@ -329,7 +349,8 @@ export function WaitlistProvider({
     );
     fetch(`/api/waitlist/${encodeURIComponent(id)}`, {
       method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
+      credentials: 'include',
+      headers: authHeaders,
       body: JSON.stringify({ status: nextStatus }),
     }).catch(() => {});
   };
@@ -349,11 +370,14 @@ export function WaitlistProvider({
           : item,
       ),
     );
-    fetch('/api/waitlist/notify-batch', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ ids: Array.from(readyIds) }),
-    }).catch(() => {});
+    if (isStaffUser) {
+      fetch('/api/waitlist/notify-batch', {
+        method: 'POST',
+        credentials: 'include',
+        headers: authHeaders,
+        body: JSON.stringify({ ids: Array.from(readyIds) }),
+      }).catch(() => {});
+    }
     return readyIds.size;
   };
 
@@ -361,17 +385,22 @@ export function WaitlistProvider({
     setWaitlist((prev) =>
       prev.map((item) => (item.id === id ? { ...item, dismissedAlert: true } : item)),
     );
-    fetch(`/api/waitlist/${encodeURIComponent(id)}`, {
-      method: 'PATCH',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ dismissedAlert: true }),
-    }).catch(() => {});
+    if (isStaffUser) {
+      fetch(`/api/waitlist/${encodeURIComponent(id)}`, {
+        method: 'PATCH',
+        credentials: 'include',
+        headers: authHeaders,
+        body: JSON.stringify({ dismissedAlert: true }),
+      }).catch(() => {});
+    }
   };
 
   const deleteWaitlistEntry = (id: string) => {
     setWaitlist((prev) => prev.filter((item) => item.id !== id));
     fetch(`/api/waitlist/${encodeURIComponent(id)}`, {
       method: 'DELETE',
+      credentials: 'include',
+      headers: authHeaders,
     }).catch(() => {});
   };
 

@@ -1,19 +1,19 @@
 import React, { useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle,
   ArrowLeft,
-  Bell,
   Building2,
   CheckCircle2,
   ChevronDown,
   ChevronRight,
   Copy,
+  CreditCard,
+  ExternalLink,
   FolderPlus,
   ImagePlus,
   KeyRound,
+  Layers,
   Loader2,
   LogOut,
-  Mail,
   MapPin,
   MessageSquare,
   Package,
@@ -21,10 +21,12 @@ import {
   Phone,
   Plus,
   Search,
+  Send,
   Shield,
   Sparkles,
   Tag,
   Trash2,
+  Truck,
   Users,
   X,
 } from 'lucide-react';
@@ -36,7 +38,13 @@ import {
   ColorSwatch,
   colorSwatchHex,
   COPY,
+  createDefaultBankAccounts,
   Department,
+  ETHIOPIAN_BANKS,
+  EthiopianBankId,
+  formatPaymentMethodLabel,
+  getActivePaymentMethods,
+  getBankAccountNumber,
   Language,
   OrderStatus,
   Product,
@@ -49,6 +57,7 @@ import {
   SupportMessage,
   TelegramCandidate,
 } from '../data/belikaCatalog';
+import { DeliveryAddressMap } from './DeliveryAddressMap';
 import { useWaitlist, WaitlistManager } from './WaitlistManager';
 import {
   downscaleDataUrlForAi,
@@ -77,7 +86,15 @@ interface StaffConsoleProps {
   movements: StockMovement[];
   telegramCandidates: TelegramCandidate[];
   setTelegramCandidates: React.Dispatch<React.SetStateAction<TelegramCandidate[]>>;
-  onUpdateOrderStatus: (orderId: string, nextStatus: OrderStatus) => { ok: boolean; message?: string };
+  onUpdateOrderStatus: (
+    orderId: string,
+    nextStatus: OrderStatus,
+    meta?: { riderName?: string; riderPhone?: string; reason?: string },
+  ) => Promise<{ ok: boolean; message?: string }> | { ok: boolean; message?: string };
+  onVerifyOrderPayment?: (
+    orderId: string,
+    decision: 'verified' | 'rejected',
+  ) => Promise<{ ok: boolean; message?: string }>;
   onAdjustStock: (
     productId: string,
     variantId: string,
@@ -105,6 +122,7 @@ export function StaffConsole({
   onReplySupport,
   movements,
   onUpdateOrderStatus,
+  onVerifyOrderPayment,
   onAdjustStock,
   onBackToShop,
 }: StaffConsoleProps) {
@@ -131,6 +149,7 @@ export function StaffConsole({
   const [newSizeName, setNewSizeName] = useState('');
   const [newSizeColor, setNewSizeColor] = useState('');
   const [newSizeStock, setNewSizeStock] = useState('1');
+  const [dispatchRiders, setDispatchRiders] = useState<Record<string, { name: string; phone: string }>>({});
 
   // Stock filtering & search
   const [stockQuery, setStockQuery] = useState('');
@@ -205,8 +224,24 @@ export function StaffConsole({
   const [newStaffPin, setNewStaffPin] = useState('');
   const [newStaffBranch, setNewStaffBranch] = useState<Department>('Women');
   const [editingBranchTab, setEditingBranchTab] = useState<BranchDepartment>('Women');
+  const [adminSubTab, setAdminSubTab] = useState<'location' | 'payments' | 'social' | 'team'>('location');
   const [branchDrafts, setBranchDrafts] = useState<Record<BranchDepartment, BranchInfo>>(branches);
   const [savingBranches, setSavingBranches] = useState(false);
+  const [systemCapacity, setSystemCapacity] = useState<{
+    sqliteBytes: number;
+    accountsCount: number;
+    ordersCount: number;
+    productsCount: number;
+    notificationsCount: number;
+    supportCount: number;
+    waitlistCount: number;
+    freeResources?: {
+      database: string;
+      aiProviders: string[];
+      emailConfigured: boolean;
+      pushNotifications: string;
+    };
+  } | null>(null);
 
   // Sync branch drafts when branches prop updates
   React.useEffect(() => {
@@ -214,15 +249,28 @@ export function StaffConsole({
   }, [branches]);
 
   const loadStaffAccounts = React.useCallback(async () => {
-    if (!isOwner || !authToken) return;
+    if (!isOwner) return;
     setStaffLoading(true);
     try {
-      const res = await fetch('/api/admin/staff', {
-        headers: { Authorization: `Bearer ${authToken}` },
-      });
-      const parsed = await safeReadJsonResponse<{ staff?: AuthUser[] }>(res);
+      const headers: Record<string, string> = { 'X-Requested-With': 'XMLHttpRequest' };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
+      const [staffRes, capRes] = await Promise.all([
+        fetch('/api/admin/staff', {
+          credentials: 'include',
+          headers,
+        }),
+        fetch('/api/admin/system-capacity', {
+          credentials: 'include',
+          headers,
+        }),
+      ]);
+      const parsed = await safeReadJsonResponse<{ staff?: AuthUser[] }>(staffRes);
       if (parsed.ok && Array.isArray(parsed.data?.staff)) {
         setStaffAccounts(parsed.data.staff);
+      }
+      const capParsed = await safeReadJsonResponse<typeof systemCapacity>(capRes);
+      if (capParsed.ok && capParsed.data) {
+        setSystemCapacity(capParsed.data);
       }
     } catch {
       // Ignore offline error
@@ -828,8 +876,10 @@ export function StaffConsole({
     const summary = [
       `BELIKA ORDER ${order.id} (${order.status.toUpperCase()})`,
       `Customer: ${order.customerName} (${order.customerPhone})`,
-      `Receiving: ${order.fulfillment === 'pickup' ? 'Shop Pickup (Bole)' : `Delivery: ${order.deliveryAddress ?? ''}`}`,
-      order.paymentMethod ? `Payment: ${order.paymentMethod.toUpperCase()}${order.paymentReference ? ` · Ref: ${order.paymentReference}` : ''}` : null,
+      `Receiving: ${order.fulfillment === 'pickup' ? 'Shop Pickup (Megenagna · Genet Commercial Center)' : `Delivery: ${order.deliveryAddress ?? ''}`}`,
+      order.paymentMethod
+        ? `Payment: ${formatPaymentMethodLabel(order.paymentMethod, 'en')}${order.paymentReference ? ` · Ref: ${order.paymentReference}` : ''}`
+        : null,
       lines,
       order.promoCode ? `Promo: ${order.promoCode} (-ETB ${order.discountAmount ?? 0})` : null,
       `Total: ETB ${order.total.toLocaleString('en-US')}`,
@@ -1011,17 +1061,20 @@ export function StaffConsole({
 
   const handleCreateOrUpdateStaff = async (event: React.FormEvent) => {
     event.preventDefault();
-    if (!authToken) {
-      setFeedback({ type: 'error', text: 'Owner session token required.' });
+    if (!isOwner) {
+      setFeedback({ type: 'error', text: 'Owner session required.' });
       return;
     }
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch('/api/admin/staff', {
         method: 'POST',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({
           name: newStaffName,
           identifier: newStaffIdentifier,
@@ -1050,14 +1103,17 @@ export function StaffConsole({
   };
 
   const handleToggleStaffActive = async (staff: AuthUser) => {
-    if (!authToken) return;
+    if (!isOwner) return;
     try {
+      const headers: Record<string, string> = {
+        'Content-Type': 'application/json',
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch(`/api/admin/staff/${staff.id}`, {
         method: 'PATCH',
-        headers: {
-          'Content-Type': 'application/json',
-          Authorization: `Bearer ${authToken}`,
-        },
+        credentials: 'include',
+        headers,
         body: JSON.stringify({ active: !staff.active }),
       });
       if (res.ok) {
@@ -1069,11 +1125,16 @@ export function StaffConsole({
   };
 
   const handleDeleteStaff = async (staff: AuthUser) => {
-    if (!authToken) return;
+    if (!isOwner) return;
     try {
+      const headers: Record<string, string> = {
+        'X-Requested-With': 'XMLHttpRequest',
+      };
+      if (authToken) headers.Authorization = `Bearer ${authToken}`;
       const res = await fetch(`/api/admin/staff/${staff.id}`, {
         method: 'DELETE',
-        headers: { Authorization: `Bearer ${authToken}` },
+        credentials: 'include',
+        headers,
       });
       if (res.ok) {
         await loadStaffAccounts();
@@ -1102,189 +1163,334 @@ export function StaffConsole({
     }
   };
 
-  return (
-    <div className="mx-auto max-w-6xl px-3.5 py-4 sm:px-6 sm:py-6 lg:px-8">
-      {/* Compact Utility Row & Studio Header */}
-      <div className="mb-4">
-        <div className="flex flex-wrap items-center justify-between gap-2 pb-2.5">
-          <button
-            type="button"
-            onClick={onBackToShop}
-            className="inline-flex min-h-[34px] items-center gap-1.5 text-xs font-semibold uppercase tracking-[0.06em] text-[#111111] transition-colors hover:text-[#C83228]"
-          >
-            <ArrowLeft className="h-3.5 w-3.5" />
-            <span>{t.backToShop}</span>
-          </button>
+  const handleApplySharedSettingsToAllBranches = (scope: 'location' | 'payments' | 'contacts') => {
+    const source = branchDrafts[editingBranchTab];
+    setBranchDrafts((prev) => {
+      const next = { ...prev };
+      (['Women', 'Men', 'Kids'] as BranchDepartment[]).forEach((dep) => {
+        if (scope === 'location') {
+          next[dep] = {
+            ...next[dep],
+            address: source.address,
+            addressAm: source.addressAm,
+            landmark: source.landmark,
+            landmarkAm: source.landmarkAm,
+            hours: source.hours,
+            hoursAm: source.hoursAm,
+            mapsUrl: source.mapsUrl,
+            coords: source.coords,
+          };
+        } else if (scope === 'payments') {
+          next[dep] = {
+            ...next[dep],
+            telebirrAccount: source.telebirrAccount,
+            cbeAccount: source.cbeAccount,
+            bankAccounts: {
+              ...createDefaultBankAccounts(),
+              ...(source.bankAccounts ?? {}),
+            },
+          };
+        } else {
+          next[dep] = {
+            ...next[dep],
+            salesPhone: source.salesPhone,
+            supportPhone: source.supportPhone,
+          };
+        }
+      });
+      return next;
+    });
+    setFeedback({
+      type: 'info',
+      text:
+        scope === 'location'
+          ? 'Applied location, coordinates & hours from ' + editingBranchTab + ' to all 3 branches. Click Save Changes to publish.'
+          : scope === 'payments'
+            ? 'Copied Telebirr & all bank accounts from ' + editingBranchTab + ' to all 3 branches. Click Save Changes to publish.'
+            : 'Copied sales & support numbers from ' + editingBranchTab + ' to all 3 branches. Click Save Changes to publish.',
+    });
+  };
 
-          <div className="flex items-center gap-1.5">
-            <span className="max-w-[175px] truncate border border-[#E6E6E2] bg-[#F7F7F5] px-2 py-1 text-[10px] font-bold uppercase tracking-[0.04em] text-[#111111] sm:max-w-none">
-              {isOwner ? 'Owner Admin' : 'Merchant Staff'} · {currentUser.name} ({currentUser.assignedBranch})
-            </span>
+  const navItems: Array<{
+    id: typeof staffTab;
+    label: string;
+    count: number | null;
+    icon: React.ReactNode;
+  }> = [
+    {
+      id: 'inventory',
+      label: language === 'en' ? 'Upload & Stock' : `${t.uploadPhotos} እና ${t.stock}`,
+      count: products.length,
+      icon: <Package className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'orders',
+      label: language === 'en' ? 'Orders & Inbox' : t.orders,
+      count: orders.length,
+      icon: <MessageSquare className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'waitlist',
+      label: language === 'en' ? 'Waitlist' : 'ተጠባባቂ ዝርዝር',
+      count: waitlistPendingCount,
+      icon: <Layers className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'categories',
+      label: t.categories,
+      count: categories.length,
+      icon: <FolderPlus className="h-4 w-4 shrink-0" />,
+    },
+    {
+      id: 'promos',
+      label: language === 'en' ? 'Promos' : 'ቅናሾች',
+      count: promos.length,
+      icon: <Tag className="h-4 w-4 shrink-0" />,
+    },
+    ...(isOwner
+      ? [
+          {
+            id: 'admin' as const,
+            label: language === 'en' ? 'Owner Admin' : 'አስተዳዳሪ',
+            count: null,
+            icon: <Building2 className="h-4 w-4 shrink-0" />,
+          },
+        ]
+      : []),
+  ];
+
+  const activeNavMeta = navItems.find((n) => n.id === staffTab) ?? navItems[0];
+
+  return (
+    <div className="min-h-[calc(100vh-4rem)] bg-[#F7F7F5]">
+      <div className="mx-auto flex max-w-[1440px] flex-col lg:flex-row">
+        {/* Desktop Sidebar Navigation (240px width per SaaS dashboard spec) */}
+        <aside className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col lg:border-r lg:border-[#E6E6E2] lg:bg-white">
+          <div className="border-b border-[#E6E6E2] px-4 py-4">
+            <p className="text-[10px] font-bold uppercase tracking-[0.12em] text-[#767676]">
+              Belika Merchant Studio
+            </p>
+            <p className="mt-1 truncate text-sm font-bold text-[#111111]">
+              {currentUser.name}
+            </p>
+            <div className="mt-1.5 flex items-center gap-1.5">
+              <span className="inline-flex items-center border border-[#E6E6E2] bg-[#F7F7F5] px-2 py-0.5 text-[10px] font-bold uppercase tracking-[0.05em] text-[#111111]">
+                {isOwner ? 'Owner Admin' : 'Staff'}
+              </span>
+              <span className="text-[11px] text-[#767676]">{currentUser.assignedBranch}</span>
+            </div>
+          </div>
+
+          <nav aria-label="Studio sections" className="flex-1 space-y-0.5 p-2.5">
+            {navItems.map((tab) => {
+              const active = staffTab === tab.id;
+              return (
+                <button
+                  key={`side-${tab.id}`}
+                  type="button"
+                  onClick={() => setStaffTab(tab.id)}
+                  className={`flex w-full items-center justify-between gap-2 px-3 py-2 text-left text-xs font-semibold transition-colors ${
+                    active
+                      ? 'bg-[#111111] text-white'
+                      : 'text-[#4A4A48] hover:bg-[#F7F7F5] hover:text-[#111111]'
+                  }`}
+                >
+                  <span className="flex items-center gap-2.5 truncate">
+                    {tab.icon}
+                    <span className="truncate">{tab.label}</span>
+                  </span>
+                  {tab.count !== null && (
+                    <span
+                      className={`shrink-0 px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                        active
+                          ? 'bg-white/20 text-white'
+                          : (tab.id === 'orders' || tab.id === 'waitlist') && tab.count > 0
+                            ? 'bg-[#FDF2F2] text-[#C83228]'
+                            : 'bg-[#F7F7F5] text-[#5E5E5B]'
+                      }`}
+                    >
+                      {tab.count}
+                    </span>
+                  )}
+                </button>
+              );
+            })}
+          </nav>
+
+          <div className="space-y-1.5 border-t border-[#E6E6E2] p-3">
+            <button
+              type="button"
+              onClick={onBackToShop}
+              className="flex w-full items-center justify-center gap-1.5 border border-[#DCDCD7] bg-white px-3 py-2 text-xs font-semibold text-[#111111] transition-colors hover:border-[#111111] whitespace-nowrap shrink-0"
+            >
+              <ArrowLeft className="h-3.5 w-3.5" />
+              <span>{t.backToShop}</span>
+            </button>
             <button
               type="button"
               onClick={onSignOut}
-              className="inline-flex min-h-[28px] shrink-0 items-center gap-1 border border-[#E6E6E2] bg-white px-2.5 py-1 text-[10px] font-bold uppercase tracking-[0.05em] text-[#C83228] transition-colors hover:bg-[#FDF2F2]"
+              className="flex w-full items-center justify-center gap-1.5 border border-[#E6E6E2] bg-[#F7F7F5] px-3 py-2 text-xs font-semibold text-[#C83228] transition-colors hover:bg-[#FDF2F2] whitespace-nowrap shrink-0"
             >
-              <LogOut className="h-3 w-3" />
+              <LogOut className="h-3.5 w-3.5" />
               <span>{language === 'en' ? 'Sign out' : 'ውጣ'}</span>
             </button>
           </div>
-        </div>
+        </aside>
 
-        <div className="flex flex-wrap items-baseline justify-between gap-2 pb-3">
-          <h1 className="font-display text-2xl font-semibold tracking-tight text-[#111111] sm:text-3xl">
-            {t.staffTitle}
-          </h1>
-          <span className="hidden text-[11px] font-medium uppercase tracking-[0.08em] text-[#767676] sm:inline">
-            {language === 'en' ? 'Inventory · Dispatch · Operations' : 'ክምችት · ትዕዛዝ · አስተዳደር'}
-          </span>
-        </div>
+        {/* Main Workspace Canvas */}
+        <div className="min-w-0 flex-1">
+          {/* Top Utility Bar (Breadcrumb + 1-2 Actions) */}
+          <div className="border-b border-[#E6E6E2] bg-white px-3.5 py-3 sm:px-6">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="min-w-0">
+                <p className="text-[11px] font-medium text-[#767676]">
+                  <span>Belika Studio</span>
+                  <span className="mx-1.5">/</span>
+                  <span className="font-semibold text-[#111111]">{activeNavMeta.label}</span>
+                  {staffTab === 'admin' && isOwner && (
+                    <>
+                      <span className="mx-1.5">/</span>
+                      <span className="font-semibold text-[#C83228]">{editingBranchTab}</span>
+                    </>
+                  )}
+                </p>
+                <h1 className="mt-0.5 font-display text-xl font-semibold tracking-tight text-[#111111] sm:text-2xl">
+                  {staffTab === 'admin' ? (language === 'en' ? 'Owner Store Control' : t.staffTitle) : t.staffTitle}
+                </h1>
+              </div>
 
-        {/* Single-Row Horizontal Scrollable Editorial Tabs */}
-        <div className="scrollbar-none -mx-3.5 flex items-center gap-4 overflow-x-auto border-b border-[#E6E6E2] px-3.5 sm:mx-0 sm:gap-7 sm:px-0">
-          {(
-            [
-              {
-                id: 'inventory',
-                label: language === 'en' ? 'Upload & Stock' : `${t.uploadPhotos} እና ${t.stock}`,
-                count: products.length,
-              },
-              {
-                id: 'orders',
-                label: language === 'en' ? 'Orders' : t.orders,
-                count: orders.length,
-              },
-              {
-                id: 'waitlist',
-                label: language === 'en' ? 'Waitlist' : 'ተጠባባቂ ዝርዝር',
-                count: waitlistPendingCount,
-              },
-              {
-                id: 'categories',
-                label: t.categories,
-                count: categories.length,
-              },
-              {
-                id: 'promos',
-                label: language === 'en' ? 'Promos' : 'ቅናሾች',
-                count: promos.length,
-              },
-              ...(isOwner
-                ? [
-                    {
-                      id: 'admin',
-                      label: language === 'en' ? 'Owner Admin' : 'አስተዳዳሪ',
-                      count: null,
-                    },
-                  ]
-                : []),
-            ] as const
-          ).map((tab) => {
-            const active = staffTab === tab.id;
-            return (
-              <button
-                key={tab.id}
-                type="button"
-                onClick={() => setStaffTab(tab.id as typeof staffTab)}
-                className={`relative inline-flex min-h-[38px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 pb-2 pt-1 text-xs font-bold uppercase tracking-[0.06em] transition-colors ${
-                  active
-                    ? 'border-[#111111] text-[#111111]'
-                    : 'border-transparent text-[#767676] hover:text-[#111111]'
-                }`}
-              >
-                <span>{tab.label}</span>
-                {tab.count !== null && (
-                  <span
-                    className={`px-1.5 py-0.5 text-[10px] font-bold tabular-nums ${
+              <div className="flex items-center gap-2 lg:hidden">
+                <button
+                  type="button"
+                  onClick={onBackToShop}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1.5 whitespace-nowrap border border-[#DCDCD7] bg-white px-2.5 py-1 text-[11px] font-semibold text-[#111111]"
+                >
+                  <ArrowLeft className="h-3.5 w-3.5" />
+                  <span>{t.backToShop}</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={onSignOut}
+                  className="inline-flex min-h-[34px] shrink-0 items-center gap-1 whitespace-nowrap border border-[#E6E6E2] bg-[#FDF2F2] px-2.5 py-1 text-[11px] font-semibold text-[#C83228]"
+                >
+                  <LogOut className="h-3.5 w-3.5" />
+                  <span>{language === 'en' ? 'Sign out' : 'ውጣ'}</span>
+                </button>
+              </div>
+
+              {staffTab === 'admin' && isOwner && adminSubTab !== 'team' ? (
+                <button
+                  type="button"
+                  disabled={savingBranches}
+                  onClick={(e) => void handleCommitBranches(e as unknown as React.FormEvent)}
+                  className="hidden lg:inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap bg-[#C83228] px-4 py-1.5 text-xs font-bold uppercase tracking-[0.05em] text-white transition-colors hover:bg-[#AA271E] disabled:opacity-60"
+                >
+                  <Shield className="h-3.5 w-3.5" />
+                  <span>{savingBranches ? 'Saving…' : 'Save Store Settings'}</span>
+                </button>
+              ) : (
+                <div className="hidden lg:flex items-center gap-2">
+                  <span className="border border-[#E6E6E2] bg-[#F7F7F5] px-2.5 py-1 font-mono text-[11px] font-semibold text-[#111111] tabular-nums whitespace-nowrap shrink-0">
+                    {branches.Women.address.split('·')[0].trim()} · {branches.Women.telebirrAccount}
+                  </span>
+                </div>
+              )}
+            </div>
+
+            {/* Mobile Horizontal Tabs */}
+            <div className="scrollbar-none -mx-3.5 mt-2.5 flex items-center gap-4 overflow-x-auto border-t border-[#E6E6E2] px-3.5 pt-2 lg:hidden">
+              {navItems.map((tab) => {
+                const active = staffTab === tab.id;
+                return (
+                  <button
+                    key={tab.id}
+                    type="button"
+                    onClick={() => setStaffTab(tab.id)}
+                    className={`relative inline-flex min-h-[36px] shrink-0 items-center gap-1.5 whitespace-nowrap border-b-2 pb-1.5 text-xs font-bold uppercase tracking-[0.05em] transition-colors ${
                       active
-                        ? (tab.id === 'orders' || tab.id === 'waitlist') && tab.count > 0
-                          ? 'bg-[#C83228] text-white'
-                          : 'bg-[#111111] text-white'
-                        : tab.id === 'waitlist' && tab.count > 0
-                          ? 'bg-[#C83228]/15 text-[#C83228]'
-                          : 'bg-[#F7F7F5] text-[#555555]'
+                        ? 'border-[#111111] text-[#111111]'
+                        : 'border-transparent text-[#767676] hover:text-[#111111]'
                     }`}
                   >
-                    {tab.count}
-                  </span>
-                )}
-              </button>
-            );
-          })}
-        </div>
-      </div>
+                    <span>{tab.label}</span>
+                    {tab.count !== null && (
+                      <span
+                        className={`px-1.5 py-0.5 font-mono text-[10px] font-bold tabular-nums ${
+                          active ? 'bg-[#111111] text-white' : 'bg-[#F7F7F5] text-[#555555]'
+                        }`}
+                      >
+                        {tab.count}
+                      </span>
+                    )}
+                  </button>
+                );
+              })}
+            </div>
+          </div>
 
-      {/* Compact KPI Analytics Strip */}
-      <div className="mb-3.5 grid grid-cols-2 gap-2 sm:grid-cols-4 sm:gap-3">
-        <div className="border border-[#E6E6E2] bg-white px-3 py-2.5">
-          <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
-            {language === 'en' ? 'Active Sales' : 'አጠቃላይ ሽያጭ'}
-          </p>
-          <p className="mt-1 text-base font-bold text-[#111111] tabular-nums sm:text-lg">
-            ETB {kpis.activeOrdersRevenue.toLocaleString('en-US')}
-          </p>
-        </div>
-        <div className="border border-[#E6E6E2] bg-white px-3 py-2.5">
-          <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
-            {language === 'en' ? 'Open Orders' : 'በሂደት ላይ'}
-          </p>
-          <p
-            className={`mt-1 text-base font-bold tabular-nums sm:text-lg ${
-              kpis.pendingOrdersCount > 0 ? 'text-[#C83228]' : 'text-[#111111]'
-            }`}
-          >
-            {kpis.pendingOrdersCount}
-          </p>
-        </div>
-        <div className="border border-[#E6E6E2] bg-white px-3 py-2.5">
-          <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
-            {language === 'en' ? 'Low Stock' : 'አነስተኛ ክምችት'}
-          </p>
-          <p
-            className={`mt-1 text-base font-bold tabular-nums sm:text-lg ${
-              kpis.lowStockVariants > 0 ? 'text-[#C83228]' : 'text-[#111111]'
-            }`}
-          >
-            {kpis.lowStockVariants}
-          </p>
-        </div>
-        <div className="border border-[#E6E6E2] bg-white px-3 py-2.5">
-          <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
-            {language === 'en' ? 'Published' : 'የታተሙ'}
-          </p>
-          <p className="mt-1 text-base font-bold text-[#111111] tabular-nums sm:text-lg">
-            {kpis.publishedCount}
-          </p>
-        </div>
-      </div>
+          <div className="p-3.5 sm:p-6">
+            {/* Compact KPI Strip (Single-Elevation, Tabular Numerals) */}
+            <div className="mb-4 grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="border border-[#E6E6E2] bg-white px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
+                  {language === 'en' ? 'Active Sales' : 'አጠቃላይ ሽያጭ'}
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-[#111111] tabular-nums sm:text-lg">
+                  ETB {kpis.activeOrdersRevenue.toLocaleString('en-US')}
+                </p>
+              </div>
+              <div className="border border-[#E6E6E2] bg-white px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
+                  {language === 'en' ? 'Open Orders' : 'በሂደት ላይ'}
+                </p>
+                <p
+                  className={`mt-1 font-mono text-base font-bold tabular-nums sm:text-lg ${
+                    kpis.pendingOrdersCount > 0 ? 'text-[#C83228]' : 'text-[#111111]'
+                  }`}
+                >
+                  {kpis.pendingOrdersCount}
+                </p>
+              </div>
+              <div className="border border-[#E6E6E2] bg-white px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
+                  {language === 'en' ? 'Low Stock Variants' : 'አነስተኛ ክምችት'}
+                </p>
+                <p
+                  className={`mt-1 font-mono text-base font-bold tabular-nums sm:text-lg ${
+                    kpis.lowStockVariants > 0 ? 'text-[#D97706]' : 'text-[#16A34A]'
+                  }`}
+                >
+                  {kpis.lowStockVariants}
+                </p>
+              </div>
+              <div className="border border-[#E6E6E2] bg-white px-3.5 py-3">
+                <p className="text-[10px] font-bold uppercase tracking-[0.07em] text-[#767676]">
+                  {language === 'en' ? 'Published Items' : 'የታተሙ'}
+                </p>
+                <p className="mt-1 font-mono text-base font-bold text-[#111111] tabular-nums sm:text-lg">
+                  {kpis.publishedCount}
+                </p>
+              </div>
+            </div>
 
-      {/* Slim Operational Notice Strip */}
-      <div className="mb-4 flex items-start gap-2 border border-[#E6E6E2] bg-[#F7F7F5] px-3 py-2 text-[11px] leading-snug text-[#555555]">
-        <AlertTriangle className="mt-0.5 h-3.5 w-3.5 shrink-0 text-[#C83228]" />
-        <p>
-          <span className="font-semibold text-[#111111]">{t.staffNotice}</span>{' '}
-          <span className="text-[#767676]">{t.sampleWarning}</span>
-        </p>
-      </div>
-
-      {feedback && (
-        <div
-          className={`mb-4 flex items-center justify-between gap-3 border px-3.5 py-2.5 text-xs ${
-            feedback.type === 'error'
-              ? 'border-[#C83228]/40 bg-[#FDF2F2] text-[#C83228]'
-              : 'border-[#1F5E3B]/35 bg-[#EBF5EE] text-[#1F5E3B]'
-          }`}
-        >
-          <span className="font-medium">{feedback.text}</span>
-          <button
-            type="button"
-            onClick={() => setFeedback(null)}
-            className="shrink-0 text-[11px] font-bold uppercase tracking-[0.05em] underline"
-          >
-            {language === 'en' ? 'Dismiss' : 'ዝጋ'}
-          </button>
-        </div>
-      )}
+            {feedback && (
+              <div
+                className={`mb-4 flex items-center justify-between gap-3 border px-3.5 py-2.5 text-xs ${
+                  feedback.type === 'error'
+                    ? 'border-[#DC2626]/35 bg-[#FDF2F2] text-[#DC2626]'
+                    : 'border-[#16A34A]/35 bg-[#EBF5EE] text-[#15803D]'
+                }`}
+              >
+                <span className="font-medium">{feedback.text}</span>
+                <button
+                  type="button"
+                  onClick={() => setFeedback(null)}
+                  className="shrink-0 whitespace-nowrap text-[11px] font-bold uppercase tracking-[0.05em] underline"
+                >
+                  {language === 'en' ? 'Dismiss' : 'ዝጋ'}
+                </button>
+              </div>
+            )}
 
       {/* ORDERS & DISPATCH TAB */}
       {staffTab === 'orders' && (
@@ -1325,15 +1531,38 @@ export function StaffConsole({
                         {new Date(order.createdAt).toLocaleString()}
                       </p>
                       {order.paymentMethod && (
-                        <p className="mt-1 text-xs font-semibold text-[#111111]">
-                          {language === 'en' ? 'Payment:' : 'ክፍያ:'}{' '}
-                          {order.paymentMethod === 'cod'
-                            ? t.payCod
-                            : order.paymentMethod === 'telebirr'
-                              ? t.payTelebirr
-                              : t.payCbe}
-                          {order.paymentReference ? ` · Ref: ${order.paymentReference}` : ''}
-                        </p>
+                        <div className="mt-1 flex flex-wrap items-center gap-2 text-xs font-semibold text-[#111111]">
+                          <span>
+                            {language === 'en' ? 'Payment:' : 'ክፍያ:'}{' '}
+                            {formatPaymentMethodLabel(order.paymentMethod, language)}
+                            {order.paymentReference ? ` · Ref: ${order.paymentReference}` : ''}
+                          </span>
+                          {order.paymentMethod !== 'cod' && (
+                            <span
+                              className={`px-2 py-0.5 text-[10px] font-bold uppercase tracking-wider ${
+                                order.paymentStatus === 'merchant_verified' ||
+                                order.paymentStatus === 'gateway_verified'
+                                  ? 'bg-[#EBF5EE] text-[#1F5E3B]'
+                                  : order.paymentStatus === 'rejected'
+                                    ? 'bg-[#FDF2F2] text-[#C83228]'
+                                    : 'bg-[#FAF6EC] text-[#8B6418]'
+                              }`}
+                            >
+                              {order.paymentStatus === 'merchant_verified' ||
+                              order.paymentStatus === 'gateway_verified'
+                                ? language === 'en'
+                                  ? 'Payment Verified'
+                                  : 'ክፍያ ተረጋግጧል'
+                                : order.paymentStatus === 'rejected'
+                                  ? language === 'en'
+                                    ? 'Payment Rejected'
+                                    : 'ክፍያ ተቀባይነት አጣ'
+                                  : language === 'en'
+                                    ? 'Pending Verification'
+                                    : 'ማረጋገጫ ይጠብቃል'}
+                            </span>
+                          )}
+                        </div>
                       )}
                       {order.paymentProofImage && (
                         <a
@@ -1413,15 +1642,119 @@ export function StaffConsole({
                     })}
                   </ul>
 
+                  {order.deliveryRiderName && (
+                    <div className="mt-3 flex items-center gap-1.5 border border-[#16A34A]/30 bg-[#EBF5EE] px-3 py-1.5 text-xs text-[#16A34A]">
+                      <Truck className="h-3.5 w-3.5 shrink-0" />
+                      <span>
+                        Assigned Delivery Rider: <strong className="text-[#111111]">{order.deliveryRiderName}</strong> ({order.deliveryRiderPhone || '0916084404'})
+                      </span>
+                    </div>
+                  )}
+
+                  {order.status === 'confirmed' && (
+                    <div className="mt-3 grid grid-cols-1 gap-2 border border-[#E6E6E2] bg-[#F7F7F5] p-2.5 sm:grid-cols-2">
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#555555]">
+                          Assign Delivery Rider
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="e.g. Dawit (Belika Delivery)"
+                          value={dispatchRiders[order.id]?.name ?? order.deliveryRiderName ?? ''}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDispatchRiders((prev) => ({
+                              ...prev,
+                              [order.id]: {
+                                name: val,
+                                phone: prev[order.id]?.phone ?? order.deliveryRiderPhone ?? '0916084404',
+                              },
+                            }));
+                          }}
+                          className="mt-1 w-full border border-[#DCDCD7] bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#111111] focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="block text-[10px] font-bold uppercase tracking-wider text-[#555555]">
+                          Rider Phone Number
+                        </label>
+                        <input
+                          type="text"
+                          placeholder="0911223344"
+                          value={dispatchRiders[order.id]?.phone ?? order.deliveryRiderPhone ?? '0916084404'}
+                          onChange={(e) => {
+                            const val = e.target.value;
+                            setDispatchRiders((prev) => ({
+                              ...prev,
+                              [order.id]: {
+                                name: prev[order.id]?.name ?? order.deliveryRiderName ?? 'Store Delivery Rider',
+                                phone: val,
+                              },
+                            }));
+                          }}
+                          className="mt-1 w-full border border-[#DCDCD7] bg-white px-2.5 py-1 text-xs text-[#111111] focus:border-[#111111] focus:outline-none"
+                        />
+                      </div>
+                    </div>
+                  )}
+
                   <div className="mt-4 flex flex-wrap gap-2 border-t border-[#F1F1EE] pt-3">
+                    {onVerifyOrderPayment &&
+                      order.paymentMethod &&
+                      order.paymentMethod !== 'cod' &&
+                      order.status !== 'cancelled' &&
+                      order.paymentStatus !== 'merchant_verified' &&
+                      order.paymentStatus !== 'gateway_verified' && (
+                        <>
+                          <button
+                            type="button"
+                            onClick={() => {
+                              void onVerifyOrderPayment(order.id, 'verified').then((res) => {
+                                setFeedback({
+                                  type: res.ok ? 'info' : 'error',
+                                  text:
+                                    res.message ||
+                                    (res.ok
+                                      ? `Payment confirmed for ${order.id}.`
+                                      : 'Could not confirm payment.'),
+                                });
+                              });
+                            }}
+                            className="min-h-[36px] bg-[#1F5E3B] px-3 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#174A2E]"
+                          >
+                            {language === 'en' ? 'Confirm Payment' : 'ክፍያ አረጋግጥ'}
+                          </button>
+                          {order.paymentStatus !== 'rejected' && (
+                            <button
+                              type="button"
+                              onClick={() => {
+                                void onVerifyOrderPayment(order.id, 'rejected').then((res) => {
+                                  setFeedback({
+                                    type: res.ok ? 'info' : 'error',
+                                    text:
+                                      res.message ||
+                                      (res.ok
+                                        ? `Payment marked rejected for ${order.id}.`
+                                        : 'Could not reject payment.'),
+                                  });
+                                });
+                              }}
+                              className="min-h-[36px] border border-[#C83228]/40 bg-white px-3 py-1.5 text-xs font-semibold text-[#C83228] transition-colors hover:bg-[#FDF2F2]"
+                            >
+                              {language === 'en' ? 'Reject Payment' : 'ክፍያ ውድቅ አድርግ'}
+                            </button>
+                          )}
+                        </>
+                      )}
                     {order.status === 'requested' && (
                       <button
                         type="button"
                         onClick={() => {
-                          const res = onUpdateOrderStatus(order.id, 'confirmed');
-                          if (!res.ok && res.message) {
-                            setFeedback({ type: 'error', text: res.message });
-                          }
+                          void Promise.resolve(onUpdateOrderStatus(order.id, 'confirmed')).then((res) => {
+                            if (!res.ok && res.message) {
+                              setFeedback({ type: 'error', text: res.message });
+                            }
+                          });
                         }}
                         className="min-h-[36px] bg-[#111111] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#2B2B2B]"
                       >
@@ -1431,7 +1764,22 @@ export function StaffConsole({
                     {order.status === 'confirmed' && (
                       <button
                         type="button"
-                        onClick={() => onUpdateOrderStatus(order.id, 'out-for-delivery')}
+                        onClick={() => {
+                          const rider = dispatchRiders[order.id] || {
+                            name: order.deliveryRiderName || 'Store Delivery Rider',
+                            phone: order.deliveryRiderPhone || '0916084404',
+                          };
+                          void Promise.resolve(
+                            onUpdateOrderStatus(order.id, 'out-for-delivery', {
+                              riderName: rider.name.trim() || 'Store Delivery Rider',
+                              riderPhone: rider.phone.trim() || '0916084404',
+                            }),
+                          ).then((res) => {
+                            if (!res.ok && res.message) {
+                              setFeedback({ type: 'error', text: res.message });
+                            }
+                          });
+                        }}
                         className="min-h-[36px] bg-[#C83228] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#A6251D]"
                       >
                         {t.dispatchOrder}
@@ -1440,7 +1788,13 @@ export function StaffConsole({
                     {(order.status === 'confirmed' || order.status === 'out-for-delivery') && (
                       <button
                         type="button"
-                        onClick={() => onUpdateOrderStatus(order.id, 'completed')}
+                        onClick={() => {
+                          void Promise.resolve(onUpdateOrderStatus(order.id, 'completed')).then((res) => {
+                            if (!res.ok && res.message) {
+                              setFeedback({ type: 'error', text: res.message });
+                            }
+                          });
+                        }}
                         className="min-h-[36px] bg-[#111111] px-3.5 py-1.5 text-xs font-semibold text-white transition-colors hover:bg-[#2B2B2B]"
                       >
                         {t.completeOrder}
@@ -1449,7 +1803,13 @@ export function StaffConsole({
                     {(order.status === 'requested' || order.status === 'confirmed') && (
                       <button
                         type="button"
-                        onClick={() => onUpdateOrderStatus(order.id, 'cancelled')}
+                        onClick={() => {
+                          void Promise.resolve(onUpdateOrderStatus(order.id, 'cancelled')).then((res) => {
+                            if (!res.ok && res.message) {
+                              setFeedback({ type: 'error', text: res.message });
+                            }
+                          });
+                        }}
                         className="min-h-[36px] border border-[#C83228]/35 bg-[#FDF2F2] px-3.5 py-1.5 text-xs font-semibold text-[#C83228] transition-colors hover:bg-[#FCE8E8]"
                       >
                         {t.cancelOrder}
@@ -1848,144 +2208,60 @@ export function StaffConsole({
         </section>
       )}
 
-      {/* OWNER ADMIN TAB — Merchant Staff & Editable Store Branches */}
+      {/* OWNER ADMIN TAB — Clean 4-Section Store Control Console */}
       {staffTab === 'admin' && isOwner && (
-        <section className="space-y-6">
-          {/* Merchant Staff Provisioning */}
-          <div className="grid gap-6 lg:grid-cols-12">
-            <form
-              onSubmit={handleCreateOrUpdateStaff}
-              className="h-fit space-y-3 border border-[#E6E6E2] bg-white p-4 sm:p-5 lg:col-span-5"
-            >
-              <div className="flex items-center gap-2">
-                <Users className="h-4 w-4 text-[#C83228]" />
-                <h2 className="text-sm font-bold uppercase tracking-[0.06em] text-[#111111]">
-                  {language === 'en' ? 'Add / Update Merchant Account' : 'የነጋዴ መለያ ፍጠር / አርም'}
-                </h2>
-              </div>
-              <p className="text-xs text-[#767676]">
-                {language === 'en'
-                  ? 'Merchants sign in with their phone/email & PIN to unlock Merchant Studio inside the unified app.'
-                  : 'ነጋዴዎች በስልክ ወይም በኢሜይል እና PIN በመግባት የነጋዴ ክፍሉን መጠቀም ይችላሉ።'}
-              </p>
-              <input
-                value={newStaffName}
-                onChange={(e) => setNewStaffName(e.target.value)}
-                placeholder={language === 'en' ? 'Merchant Full Name' : 'ሙሉ ስም'}
-                className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-              />
-              <input
-                value={newStaffIdentifier}
-                onChange={(e) => setNewStaffIdentifier(e.target.value)}
-                placeholder={language === 'en' ? 'Login Phone or Email' : 'ስልክ ወይም ኢሜይል'}
-                className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-              />
-              <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
-                <div className="relative">
-                  <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#767676]" />
-                  <input
-                    type="password"
-                    value={newStaffPin}
-                    onChange={(e) => setNewStaffPin(e.target.value)}
-                    placeholder={language === 'en' ? 'PIN / Password (4+)' : 'ሚስጥር ቁጥር (4+)'}
-                    className="w-full border border-[#DCDCD7] bg-[#F7F7F5] py-2 pr-3 pl-8 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                  />
-                </div>
-                <select
-                  value={newStaffBranch}
-                  onChange={(e) => setNewStaffBranch(e.target.value as Department)}
-                  className="min-h-[36px] border border-[#DCDCD7] bg-[#F7F7F5] px-2.5 py-2 text-xs font-semibold text-[#111111] focus:border-[#111111] focus:outline-none"
+        <section className="space-y-4">
+          {/* Sub-navigation + Active Branch Switcher */}
+          <div className="flex flex-wrap items-center justify-between gap-3 border border-[#E6E6E2] bg-white px-4 py-3">
+            <div className="flex flex-wrap items-center gap-1.5">
+              {(
+                [
+                  {
+                    id: 'location',
+                    label: language === 'en' ? 'Store & Google Map' : 'አድራሻ እና ካርታ',
+                    icon: <MapPin className="h-3.5 w-3.5" />,
+                  },
+                  {
+                    id: 'payments',
+                    label: language === 'en' ? 'Banks & Payments' : 'ባንኮች እና ክፍያ',
+                    icon: <CreditCard className="h-3.5 w-3.5" />,
+                  },
+                  {
+                    id: 'social',
+                    label: language === 'en' ? 'Social & Support' : 'ስልክ እና ቻናሎች',
+                    icon: <Send className="h-3.5 w-3.5" />,
+                  },
+                  {
+                    id: 'team',
+                    label: language === 'en' ? 'Team & Storage' : 'ሰራተኞች እና ዳታቤዝ',
+                    icon: <Users className="h-3.5 w-3.5" />,
+                  },
+                ] as const
+              ).map((sub) => (
+                <button
+                  key={sub.id}
+                  type="button"
+                  onClick={() => setAdminSubTab(sub.id)}
+                  className={`inline-flex min-h-[34px] items-center gap-1.5 whitespace-nowrap border px-3 py-1 text-xs font-semibold transition-colors ${
+                    adminSubTab === sub.id
+                      ? 'border-[#111111] bg-[#111111] text-white'
+                      : 'border-[#E6E6E2] bg-[#F7F7F5] text-[#4A4A48] hover:border-[#111111] hover:text-[#111111]'
+                  }`}
                 >
-                  <option value="Women">Belika Women</option>
-                  <option value="Men">Belika Man</option>
-                  <option value="Kids">Belika Kids</option>
-                  <option value="All">All Shops</option>
-                </select>
-              </div>
-              <button
-                type="submit"
-                className="min-h-[42px] w-full bg-[#111111] px-4 py-2 text-xs font-bold uppercase tracking-[0.06em] text-white transition-colors hover:bg-[#2B2B2B]"
-              >
-                {language === 'en' ? 'Save Merchant Account' : 'መለያ አስቀምጥ'}
-              </button>
-            </form>
-
-            <div className="space-y-3 lg:col-span-7">
-              <div className="flex items-center justify-between">
-                <h2 className="text-sm font-bold uppercase tracking-[0.08em] text-[#111111]">
-                  {language === 'en' ? 'Authorized Merchants & Admin' : 'የተፈቀደላቸው ነጋዴዎች'}
-                </h2>
-                {staffLoading && <Loader2 className="h-4 w-4 animate-spin text-[#C83228]" />}
-              </div>
-              <div className="grid gap-2.5 sm:grid-cols-2">
-                {staffAccounts.map((stf) => (
-                  <div key={stf.id} className="space-y-2 border border-[#E6E6E2] bg-white p-3.5">
-                    <div className="flex items-start justify-between gap-2">
-                      <div>
-                        <p className="text-sm font-bold text-[#111111]">{stf.name}</p>
-                        <p className="text-xs text-[#767676]">{stf.identifier}</p>
-                      </div>
-                      <span className="bg-[#F7F7F5] px-2 py-0.5 text-[10px] font-bold uppercase text-[#111111]">
-                        {stf.role} · {stf.assignedBranch}
-                      </span>
-                    </div>
-                    {stf.role !== 'owner' && (
-                      <div className="flex items-center gap-2 border-t border-[#F1F1EE] pt-2">
-                        <button
-                          type="button"
-                          onClick={() => void handleToggleStaffActive(stf)}
-                          className={`px-2.5 py-1 text-[11px] font-semibold ${
-                            stf.active
-                              ? 'bg-[#EBF5EE] text-[#1F5E3B]'
-                              : 'bg-[#FDF2F2] text-[#C83228]'
-                          }`}
-                        >
-                          {stf.active ? 'Active' : 'Disabled'}
-                        </button>
-                        <button
-                          type="button"
-                          onClick={() => void handleDeleteStaff(stf)}
-                          className="ml-auto text-xs font-semibold text-[#C83228] hover:underline"
-                        >
-                          {t.remove}
-                        </button>
-                      </div>
-                    )}
-                  </div>
-                ))}
-              </div>
+                  {sub.icon}
+                  <span>{sub.label}</span>
+                </button>
+              ))}
             </div>
-          </div>
 
-          {/* Editable Branch Directory (Addresses, Phones, Telegram, TikTok, Payment Numbers) */}
-          <form
-            onSubmit={handleCommitBranches}
-            className="space-y-4 border border-[#E6E6E2] bg-white p-4 sm:p-5"
-          >
-            <div className="flex flex-wrap items-center justify-between gap-3 border-b border-[#E6E6E2] pb-3">
-              <div className="flex items-center gap-2">
-                <Building2 className="h-4 w-4 text-[#C83228]" />
-                <div>
-                  <h2 className="text-sm font-bold uppercase tracking-[0.06em] text-[#111111]">
-                    {language === 'en'
-                      ? 'Store Locations, Contacts, Telegram & TikTok Links'
-                      : 'የሱቅ አድራሻዎች፣ ስልኮች፣ ቴሌግራም እና ቲክቶክ'}
-                  </h2>
-                  <p className="text-xs text-[#767676]">
-                    {language === 'en'
-                      ? 'Customers see these details whenever they open Belika Women, Belika Man, or Belika Kids.'
-                      : 'ደንበኞች የየሱቁን ክፍል ሲመርጡ እነዚህ መረጃዎች በቀጥታ ይታያሉ።'}
-                  </p>
-                </div>
-              </div>
-
-              <div className="flex gap-1 border border-[#DCDCD7] bg-[#F7F7F5] p-0.5">
+            {adminSubTab !== 'team' && (
+              <div className="flex items-center gap-1 border border-[#DCDCD7] bg-[#F7F7F5] p-0.5">
                 {(['Women', 'Men', 'Kids'] as const).map((dep) => (
                   <button
                     key={`br-edit-${dep}`}
                     type="button"
                     onClick={() => setEditingBranchTab(dep)}
-                    className={`min-h-[34px] px-3.5 text-xs font-bold ${
+                    className={`min-h-[30px] px-3 text-xs font-bold transition-colors ${
                       editingBranchTab === dep
                         ? 'bg-[#111111] text-white'
                         : 'text-[#555555] hover:text-[#111111]'
@@ -1995,150 +2271,552 @@ export function StaffConsole({
                   </button>
                 ))}
               </div>
-            </div>
+            )}
+          </div>
 
-            {(() => {
-              const b = branchDrafts[editingBranchTab];
-              const patchBranch = (patch: Partial<BranchInfo>) =>
-                setBranchDrafts((prev) => ({
-                  ...prev,
-                  [editingBranchTab]: { ...prev[editingBranchTab], ...patch },
-                }));
-              return (
-                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Shop Title (English)
-                    </label>
-                    <input
-                      value={b.title}
-                      onChange={(e) => patchBranch({ title: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
+          {adminSubTab !== 'team' ? (
+            <form
+              onSubmit={handleCommitBranches}
+              className="space-y-4 border border-[#E6E6E2] bg-white p-4 sm:p-5"
+            >
+              {(() => {
+                const b = branchDrafts[editingBranchTab];
+                const patchBranch = (patch: Partial<BranchInfo>) =>
+                  setBranchDrafts((prev) => ({
+                    ...prev,
+                    [editingBranchTab]: { ...prev[editingBranchTab], ...patch },
+                  }));
+
+                const setBankAccount = (bankId: EthiopianBankId, value: string) => {
+                  setBranchDrafts((prev) => {
+                    const current = prev[editingBranchTab];
+                    const nextBanks = {
+                      ...createDefaultBankAccounts(),
+                      ...(current.bankAccounts ?? {}),
+                      [bankId]: value,
+                    };
+                    return {
+                      ...prev,
+                      [editingBranchTab]: {
+                        ...current,
+                        bankAccounts: nextBanks,
+                        cbeAccount: bankId === 'cbe' ? value : nextBanks.cbe ?? '',
+                      },
+                    };
+                  });
+                };
+
+                if (adminSubTab === 'location') {
+                  return (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6E6E2] pb-3">
+                        <div>
+                          <h2 className="text-sm font-bold uppercase tracking-[0.06em] text-[#111111]">
+                            {editingBranchTab} · Store Location & Google Maps Pin
+                          </h2>
+                          <p className="text-xs text-[#767676]">
+                            Search or tap on Google Maps, then click Activate Exact Map Address to bind coordinates and Google Maps link.
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleApplySharedSettingsToAllBranches('location')}
+                          className="min-h-[34px] shrink-0 whitespace-nowrap border border-[#111111] bg-white px-3 py-1.5 text-[11px] font-bold text-[#111111] hover:bg-[#F7F7F5]"
+                        >
+                          Apply Location to All 3 Branches
+                        </button>
+                      </div>
+
+                      <DeliveryAddressMap
+                        language={language}
+                        mode="branch"
+                        address={b.address}
+                        focusCoords={b.coords}
+                        onLocationChange={(loc) => {
+                          patchBranch({
+                            coords: loc.coords,
+                            mapsUrl: `https://www.google.com/maps/search/?api=1&query=${loc.coords.lat.toFixed(6)},${loc.coords.lng.toFixed(6)}`,
+                          });
+                        }}
+                        onActivateBranchLocation={(loc) => {
+                          patchBranch({
+                            address: loc.address,
+                            coords: loc.coords,
+                            mapsUrl: loc.mapsUrl,
+                          });
+                          setFeedback({
+                            type: 'info',
+                            text: `Activated Google Maps address (${loc.coords.lat.toFixed(5)}, ${loc.coords.lng.toFixed(5)}) on ${editingBranchTab}. Click Save Store Settings to publish.`,
+                          });
+                        }}
+                      />
+
+                      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Shop Title (English)
+                          </label>
+                          <input
+                            value={b.title}
+                            onChange={(e) => patchBranch({ title: e.target.value })}
+                            className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Shop Title (Amharic)
+                          </label>
+                          <input
+                            value={b.titleAm}
+                            onChange={(e) => patchBranch({ titleAm: e.target.value })}
+                            className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Store Location / Building & Floor (English)
+                          </label>
+                          <input
+                            value={b.address}
+                            onChange={(e) => patchBranch({ address: e.target.value })}
+                            className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Store Location (Amharic)
+                          </label>
+                          <input
+                            value={b.addressAm}
+                            onChange={(e) => patchBranch({ addressAm: e.target.value })}
+                            className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Google Maps Link
+                          </label>
+                          <div className="flex gap-1.5">
+                            <input
+                              value={b.mapsUrl}
+                              onChange={(e) => patchBranch({ mapsUrl: e.target.value })}
+                              className="min-w-0 flex-1 border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 font-mono text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                            />
+                            <a
+                              href={b.mapsUrl}
+                              target="_blank"
+                              rel="noreferrer"
+                              className="inline-flex shrink-0 items-center gap-1 border border-[#DCDCD7] bg-white px-2.5 text-[11px] font-semibold text-[#111111] hover:border-[#111111]"
+                            >
+                              <ExternalLink className="h-3.5 w-3.5" />
+                              <span>Open</span>
+                            </a>
+                          </div>
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Opening Hours
+                          </label>
+                          <input
+                            value={b.hours}
+                            onChange={(e) => patchBranch({ hours: e.target.value })}
+                            className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Latitude
+                          </label>
+                          <input
+                            type="number"
+                            step="0.00001"
+                            value={b.coords?.lat ?? 9.0205}
+                            onChange={(e) =>
+                              patchBranch({
+                                coords: {
+                                  lat: Number(e.target.value) || 9.0205,
+                                  lng: b.coords?.lng ?? 38.8022,
+                                },
+                              })
+                            }
+                            className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 font-mono text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                        <div>
+                          <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                            Longitude
+                          </label>
+                          <input
+                            type="number"
+                            step="0.00001"
+                            value={b.coords?.lng ?? 38.8022}
+                            onChange={(e) =>
+                              patchBranch({
+                                coords: {
+                                  lat: b.coords?.lat ?? 9.0205,
+                                  lng: Number(e.target.value) || 38.8022,
+                                },
+                              })
+                            }
+                            className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 font-mono text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
+                          />
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                if (adminSubTab === 'payments') {
+                  const activeCount = getActivePaymentMethods(b, language).length;
+                  return (
+                    <div className="space-y-4">
+                      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6E6E2] pb-3">
+                        <div>
+                          <h2 className="text-sm font-bold uppercase tracking-[0.06em] text-[#111111]">
+                            {editingBranchTab} · Telebirr & All Ethiopian Local Banks
+                          </h2>
+                          <p className="text-xs text-[#767676]">
+                            Checkout automatically shows Cash on Delivery plus only the payment accounts filled in below ({activeCount} currently active).
+                          </p>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleApplySharedSettingsToAllBranches('payments')}
+                          className="min-h-[34px] shrink-0 whitespace-nowrap border border-[#111111] bg-white px-3 py-1.5 text-[11px] font-bold text-[#111111] hover:bg-[#F7F7F5]"
+                        >
+                          Copy Accounts to All 3 Branches
+                        </button>
+                      </div>
+
+                      {/* Telebirr Merchant Row */}
+                      <div className="flex flex-wrap items-center justify-between gap-3 border border-[#E6E6E2] bg-[#F7F7F5] p-3">
+                        <div className="min-w-0 flex-1">
+                          <div className="flex items-center gap-2">
+                            <span className="text-xs font-bold text-[#111111]">Telebirr Merchant</span>
+                            <span
+                              className={`px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                b.telebirrAccount.trim()
+                                  ? 'bg-[#EBF5EE] text-[#16A34A]'
+                                  : 'bg-white text-[#767676]'
+                              }`}
+                            >
+                              {b.telebirrAccount.trim() ? 'Active at Checkout' : 'Hidden'}
+                            </span>
+                          </div>
+                          <p className="mt-0.5 text-[11px] text-[#767676]">
+                            Mobile wallet number displayed to shoppers at checkout.
+                          </p>
+                        </div>
+                        <input
+                          value={b.telebirrAccount}
+                          onChange={(e) => patchBranch({ telebirrAccount: e.target.value })}
+                          placeholder="0917229698"
+                          className="w-full border border-[#DCDCD7] bg-white px-3 py-2 font-mono text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:outline-none sm:w-56"
+                        />
+                      </div>
+
+                      {/* All 15 Local Ethiopian Banks Table */}
+                      <div className="overflow-hidden border border-[#E6E6E2]">
+                        <div className="grid grid-cols-12 border-b border-[#E6E6E2] bg-[#F7F7F5] px-3 py-2 text-[10px] font-bold uppercase tracking-[0.06em] text-[#767676]">
+                          <span className="col-span-5">Ethiopian Bank</span>
+                          <span className="col-span-5">Account Number</span>
+                          <span className="col-span-2 text-right">Status</span>
+                        </div>
+                        <div className="divide-y divide-[#E6E6E2]">
+                          {ETHIOPIAN_BANKS.map((bank) => {
+                            const val = getBankAccountNumber(b, bank.id);
+                            const active = val.length > 0;
+                            return (
+                              <div
+                                key={bank.id}
+                                className="grid grid-cols-1 items-center gap-2 px-3 py-2 text-xs hover:bg-[#F7F7F5]/60 sm:grid-cols-12"
+                              >
+                                <div className="sm:col-span-5 flex items-center gap-2 min-w-0">
+                                  <span className="inline-flex w-14 shrink-0 justify-center border border-[#DCDCD7] bg-[#F7F7F5] py-0.5 font-mono text-[10px] font-bold text-[#111111]">
+                                    {bank.shortName}
+                                  </span>
+                                  <span className="truncate font-semibold text-[#111111]">
+                                    {language === 'en' ? bank.name : bank.nameAm}
+                                  </span>
+                                </div>
+                                <div className="sm:col-span-5">
+                                  <input
+                                    value={val}
+                                    onChange={(e) => setBankAccount(bank.id, e.target.value)}
+                                    placeholder="Leave empty to hide at checkout"
+                                    className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-2.5 py-1.5 font-mono text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
+                                  />
+                                </div>
+                                <div className="sm:col-span-2 flex sm:justify-end">
+                                  <span
+                                    className={`px-2 py-0.5 text-[10px] font-bold uppercase whitespace-nowrap ${
+                                      active
+                                        ? 'bg-[#EBF5EE] text-[#16A34A]'
+                                        : 'bg-[#F7F7F5] text-[#767676]'
+                                    }`}
+                                  >
+                                    {active ? 'Active' : 'Hidden'}
+                                  </span>
+                                </div>
+                              </div>
+                            );
+                          })}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                }
+
+                return (
+                  <div className="space-y-4">
+                    <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6E6E2] pb-3">
+                      <div>
+                        <h2 className="text-sm font-bold uppercase tracking-[0.06em] text-[#111111]">
+                          {editingBranchTab} · Phones, Telegram & TikTok Channels
+                        </h2>
+                        <p className="text-xs text-[#767676]">
+                          Leave TikTok empty to automatically hide TikTok links for this branch until ready.
+                        </p>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={() => handleApplySharedSettingsToAllBranches('contacts')}
+                        className="min-h-[34px] shrink-0 whitespace-nowrap border border-[#111111] bg-white px-3 py-1.5 text-[11px] font-bold text-[#111111] hover:bg-[#F7F7F5]"
+                      >
+                        Copy Phones to All 3 Branches
+                      </button>
+                    </div>
+
+                    <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                      <div>
+                        <label className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[#555555]">
+                          <Phone className="h-3 w-3" />
+                          <span>Sales Phone Number</span>
+                        </label>
+                        <input
+                          value={b.salesPhone}
+                          onChange={(e) => patchBranch({ salesPhone: e.target.value })}
+                          className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 font-mono text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 flex items-center gap-1.5 text-[11px] font-semibold text-[#555555]">
+                          <Phone className="h-3 w-3" />
+                          <span>Customer Support Phone</span>
+                        </label>
+                        <input
+                          value={b.supportPhone}
+                          onChange={(e) => patchBranch({ supportPhone: e.target.value })}
+                          className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 font-mono text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
+                          Telegram Channel URL ({editingBranchTab})
+                        </label>
+                        <input
+                          value={b.telegramChannel}
+                          onChange={(e) =>
+                            patchBranch({
+                              telegramChannel: e.target.value,
+                              telegramSupport: e.target.value,
+                            })
+                          }
+                          placeholder="https://t.me/belikawomen"
+                          className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 font-mono text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                      <div>
+                        <label className="mb-1 flex items-center justify-between text-[11px] font-semibold text-[#555555]">
+                          <span>TikTok Channel URL (Optional)</span>
+                          <span className="text-[10px] font-normal text-[#767676]">
+                            {b.tiktokUrl.trim() ? 'Visible' : 'Hidden while empty'}
+                          </span>
+                        </label>
+                        <input
+                          value={b.tiktokUrl}
+                          onChange={(e) => patchBranch({ tiktokUrl: e.target.value })}
+                          placeholder="https://www.tiktok.com/@belika..."
+                          className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 font-mono text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                        />
+                      </div>
+                    </div>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Shop Title (Amharic)
-                    </label>
-                    <input
-                      value={b.titleAm}
-                      onChange={(e) => patchBranch({ titleAm: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
+                );
+              })()}
+
+              <div className="flex flex-wrap items-center justify-between gap-3 border-t border-[#E6E6E2] pt-3">
+                <p className="text-[11px] text-[#767676]">
+                  Changes sync across Customer Checkout, Footer, and Expo Mobile App.
+                </p>
+                <button
+                  type="submit"
+                  disabled={savingBranches}
+                  className="inline-flex min-h-[40px] shrink-0 items-center gap-2 whitespace-nowrap bg-[#C83228] px-5 py-2 text-xs font-bold uppercase tracking-[0.06em] text-white transition-colors hover:bg-[#A6251D] disabled:opacity-60"
+                >
+                  <Shield className="h-4 w-4" />
+                  <span>{savingBranches ? 'Saving…' : 'Save Store Settings'}</span>
+                </button>
+              </div>
+            </form>
+          ) : (
+            <div className="space-y-4">
+              {/* Merchant Staff Provisioning */}
+              <div className="grid gap-4 lg:grid-cols-12">
+                <form
+                  onSubmit={handleCreateOrUpdateStaff}
+                  className="h-fit space-y-3 border border-[#E6E6E2] bg-white p-4 sm:p-5 lg:col-span-5"
+                >
+                  <div className="flex items-center gap-2">
+                    <Users className="h-4 w-4 text-[#C83228]" />
+                    <h2 className="text-sm font-bold uppercase tracking-[0.06em] text-[#111111]">
+                      {language === 'en' ? 'Add / Update Merchant Account' : 'የነጋዴ መለያ ፍጠር / አርም'}
+                    </h2>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Store Location / Building & Floor
-                    </label>
-                    <input
-                      value={b.address}
-                      onChange={(e) => patchBranch({ address: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
+                  <p className="text-xs text-[#767676]">
+                    {language === 'en'
+                      ? 'Merchants sign in with their phone/email & PIN to unlock Merchant Studio inside the unified app.'
+                      : 'ነጋዴዎች በስልክ ወይም በኢሜይል እና PIN በመግባት የነጋዴ ክፍሉን መጠቀም ይችላሉ።'}
+                  </p>
+                  <input
+                    value={newStaffName}
+                    onChange={(e) => setNewStaffName(e.target.value)}
+                    placeholder={language === 'en' ? 'Merchant Full Name' : 'ሙሉ ስም'}
+                    className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                  />
+                  <input
+                    value={newStaffIdentifier}
+                    onChange={(e) => setNewStaffIdentifier(e.target.value)}
+                    placeholder={language === 'en' ? 'Login Phone or Email' : 'ስልክ ወይም ኢሜይል'}
+                    className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                  />
+                  <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="relative">
+                      <KeyRound className="pointer-events-none absolute top-1/2 left-3 h-3.5 w-3.5 -translate-y-1/2 text-[#767676]" />
+                      <input
+                        type="password"
+                        value={newStaffPin}
+                        onChange={(e) => setNewStaffPin(e.target.value)}
+                        placeholder={language === 'en' ? 'PIN / Password (4+)' : 'ሚስጥር ቁጥር (4+)'}
+                        className="w-full border border-[#DCDCD7] bg-[#F7F7F5] py-2 pr-3 pl-8 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
+                      />
+                    </div>
+                    <select
+                      value={newStaffBranch}
+                      onChange={(e) => setNewStaffBranch(e.target.value as Department)}
+                      className="min-h-[36px] border border-[#DCDCD7] bg-[#F7F7F5] px-2.5 py-2 text-xs font-semibold text-[#111111] focus:border-[#111111] focus:outline-none"
+                    >
+                      <option value="Women">Belika Women</option>
+                      <option value="Men">Belika Man</option>
+                      <option value="Kids">Belika Kids</option>
+                      <option value="All">All Shops</option>
+                    </select>
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Store Location (Amharic)
-                    </label>
-                    <input
-                      value={b.addressAm}
-                      onChange={(e) => patchBranch({ addressAm: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
+                  <button
+                    type="submit"
+                    className="min-h-[40px] w-full bg-[#111111] px-4 py-2 text-xs font-bold uppercase tracking-[0.06em] text-white transition-colors hover:bg-[#2B2B2B]"
+                  >
+                    {language === 'en' ? 'Save Merchant Account' : 'መለያ አስቀምጥ'}
+                  </button>
+                </form>
+
+                <div className="border border-[#E6E6E2] bg-white p-4 sm:p-5 lg:col-span-7">
+                  <div className="mb-3 flex items-center justify-between border-b border-[#E6E6E2] pb-2.5">
+                    <h2 className="text-sm font-bold uppercase tracking-[0.08em] text-[#111111]">
+                      {language === 'en' ? 'Authorized Merchants & Admin' : 'የተፈቀደላቸው ነጋዴዎች'}
+                    </h2>
+                    {staffLoading && <Loader2 className="h-4 w-4 animate-spin text-[#C83228]" />}
                   </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Sales Phone Number
-                    </label>
-                    <input
-                      value={b.salesPhone}
-                      onChange={(e) => patchBranch({ salesPhone: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Customer Support Phone
-                    </label>
-                    <input
-                      value={b.supportPhone}
-                      onChange={(e) => patchBranch({ supportPhone: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Telegram Channel URL
-                    </label>
-                    <input
-                      value={b.telegramChannel}
-                      onChange={(e) => patchBranch({ telegramChannel: e.target.value, telegramSupport: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      TikTok Channel URL
-                    </label>
-                    <input
-                      value={b.tiktokUrl}
-                      onChange={(e) => patchBranch({ tiktokUrl: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Google Maps Link
-                    </label>
-                    <input
-                      value={b.mapsUrl}
-                      onChange={(e) => patchBranch({ mapsUrl: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Opening Hours
-                    </label>
-                    <input
-                      value={b.hours}
-                      onChange={(e) => patchBranch({ hours: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      Telebirr Merchant Account
-                    </label>
-                    <input
-                      value={b.telebirrAccount}
-                      onChange={(e) => patchBranch({ telebirrAccount: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
-                  </div>
-                  <div>
-                    <label className="mb-1 block text-[11px] font-semibold text-[#555555]">
-                      CBE Account Number
-                    </label>
-                    <input
-                      value={b.cbeAccount}
-                      onChange={(e) => patchBranch({ cbeAccount: e.target.value })}
-                      className="w-full border border-[#DCDCD7] bg-[#F7F7F5] px-3 py-2 text-xs text-[#111111] tabular-nums focus:border-[#111111] focus:bg-white focus:outline-none"
-                    />
+                  <div className="divide-y divide-[#E6E6E2]">
+                    {staffAccounts.map((stf) => (
+                      <div key={stf.id} className="flex flex-wrap items-center justify-between gap-2 py-2.5">
+                        <div className="min-w-0">
+                          <p className="text-xs font-bold text-[#111111]">{stf.name}</p>
+                          <p className="font-mono text-[11px] text-[#767676]">{stf.identifier}</p>
+                        </div>
+                        <div className="flex items-center gap-2">
+                          <span className="border border-[#E6E6E2] bg-[#F7F7F5] px-2 py-0.5 text-[10px] font-bold uppercase text-[#111111]">
+                            {stf.role} · {stf.assignedBranch}
+                          </span>
+                          {stf.role !== 'owner' && (
+                            <>
+                              <button
+                                type="button"
+                                onClick={() => void handleToggleStaffActive(stf)}
+                                className={`px-2 py-0.5 text-[10px] font-bold uppercase ${
+                                  stf.active
+                                    ? 'bg-[#EBF5EE] text-[#16A34A]'
+                                    : 'bg-[#FDF2F2] text-[#DC2626]'
+                                }`}
+                              >
+                                {stf.active ? 'Active' : 'Disabled'}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => void handleDeleteStaff(stf)}
+                                className="text-[11px] font-semibold text-[#C83228] hover:underline"
+                              >
+                                {t.remove}
+                              </button>
+                            </>
+                          )}
+                        </div>
+                      </div>
+                    ))}
                   </div>
                 </div>
-              );
-            })()}
+              </div>
 
-            <button
-              type="submit"
-              disabled={savingBranches}
-              className="inline-flex min-h-[42px] items-center gap-2 bg-[#C83228] px-5 py-2 text-xs font-bold uppercase tracking-[0.06em] text-white transition-colors hover:bg-[#A6251D] disabled:opacity-60"
-            >
-              <Shield className="h-4 w-4" />
-              <span>{savingBranches ? 'Saving…' : 'Save All Branch Settings'}</span>
-            </button>
-          </form>
+              {systemCapacity && (
+                <div className="border border-[#E6E6E2] bg-white p-4 sm:p-5">
+                  <div className="flex flex-wrap items-center justify-between gap-2 border-b border-[#E6E6E2] pb-3">
+                    <div>
+                      <h2 className="text-sm font-bold uppercase tracking-[0.06em] text-[#111111]">
+                        {language === 'en' ? 'SQLite Storage & Capacity' : 'የዳታቤዝ እና አቅም ሁኔታ'}
+                      </h2>
+                      <p className="text-xs text-[#767676]">
+                        {systemCapacity.freeResources?.database || 'Node 22 SQLite persistent storage'}
+                      </p>
+                    </div>
+                    <span className="bg-[#EBF5EE] px-2.5 py-1 font-mono text-[11px] font-bold text-[#16A34A] tabular-nums">
+                      {Math.max(1, Math.round(systemCapacity.sqliteBytes / 1024))} KB used
+                    </span>
+                  </div>
+                  <div className="mt-3 grid grid-cols-2 gap-px border border-[#E6E6E2] bg-[#E6E6E2] text-xs sm:grid-cols-3 lg:grid-cols-6">
+                    {[
+                      { label: 'Accounts', value: systemCapacity.accountsCount },
+                      { label: 'Orders', value: systemCapacity.ordersCount },
+                      { label: 'Products', value: systemCapacity.productsCount },
+                      { label: 'Notifications', value: systemCapacity.notificationsCount },
+                      { label: 'Support', value: systemCapacity.supportCount },
+                      { label: 'Waitlist', value: systemCapacity.waitlistCount },
+                    ].map((stat) => (
+                      <div key={stat.label} className="bg-white p-3">
+                        <p className="text-[11px] text-[#767676]">{stat.label}</p>
+                        <p className="mt-0.5 font-mono text-base font-bold text-[#111111] tabular-nums">
+                          {stat.value}
+                        </p>
+                      </div>
+                    ))}
+                  </div>
+                  <div className="mt-3 flex flex-wrap gap-2 text-[11px] text-[#555555]">
+                    <span>
+                      Email:{' '}
+                      <strong>
+                        {systemCapacity.freeResources?.emailConfigured
+                          ? 'Live SMTP/API Configured'
+                          : 'Demo OTP Fallback'}
+                      </strong>
+                    </span>
+                    <span>·</span>
+                    <span>
+                      Push: <strong>{systemCapacity.freeResources?.pushNotifications || 'Expo Push'}</strong>
+                    </span>
+                  </div>
+                </div>
+              )}
+            </div>
+          )}
         </section>
       )}
 
@@ -3426,6 +4104,9 @@ export function StaffConsole({
           </form>
         </div>
       )}
+          </div>
+        </div>
+      </div>
     </div>
   );
 }
